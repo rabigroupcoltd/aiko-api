@@ -221,6 +221,28 @@ export const ADMIN_NOTIFICATIONS: NotificationDoc[] = [
     payload: '`{ driverId, change }`',
     action: 'Refresh the live map and rider counts.',
   },
+  {
+    code: INFO_CODES.ADMIN_ALERT,
+    summary:
+      'Something an admin should know about: a new sign-up (`USER_REGISTERED`), rider documents waiting for review (`KYC_SUBMITTED`), a new order (`ORDER_CREATED`) or an order status change (`ORDER_STATUS`). Alerts with `important: true` are also sent as web push to admin browsers that enabled notifications.',
+    audience: '`admin`',
+    payload: '`{ id, kind, title, body, link, important, tag, at }`',
+    action: 'Add it to the notification list; toast it when `important`. `link` is the dashboard route to open.',
+    example: {
+      code: 'ADMIN_ALERT',
+      message: 'New order #KMX-472',
+      data: {
+        id: '5b1f0c7e-2a9d-4e61-8f3b-0d7c9a4e1b22',
+        kind: 'ORDER_CREATED',
+        title: 'New order #KMX-472',
+        body: 'Minna Central Market → Bosso Estate · ₦3,500',
+        link: '/orders/9c7e2a41-3b08-4f6d-95a2-7e1c4d8b0f33',
+        important: true,
+        tag: 'order:9c7e2a41-3b08-4f6d-95a2-7e1c4d8b0f33',
+        at: '2026-11-28T11:04:12.880Z',
+      },
+    },
+  },
 ];
 
 export const ALL_NOTIFICATIONS = [...GRID_NOTIFICATIONS, ...TRIP_NOTIFICATIONS, ...ADMIN_NOTIFICATIONS];

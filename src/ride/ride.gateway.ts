@@ -251,6 +251,12 @@ export class RideGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
       );
     });
 
+    // Built by AdminAlertsService: sign-ups, rider documents and order changes.
+    this.events.on<any>('admin.alert').subscribe(({ payload }) => {
+      if (!payload?.id) return;
+      this.toAdmins(info(INFO_CODES.ADMIN_ALERT, payload.title, payload));
+    });
+
     this.events.on<any>('driver.went-dark').subscribe(({ payload }) => {
       if (!payload?.driverId) return;
       this.toAdmins(

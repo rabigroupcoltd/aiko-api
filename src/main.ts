@@ -34,7 +34,12 @@ async function bootstrap() {
 
   app.useGlobalFilters(new AllExceptionsFilter(app.get(ResponsesService)));
 
-  app.enableCors({ origin: process.env.CORS_ORIGIN?.split(',') ?? '*' });
+  // Tolerate spaces, quotes and trailing slashes in CORS_ORIGIN; empty = allow all.
+  const corsOrigins = (process.env.CORS_ORIGIN ?? '')
+    .split(',')
+    .map((o) => o.trim().replace(/^["']|["']$/g, '').replace(/\/+$/, ''))
+    .filter(Boolean);
+  app.enableCors({ origin: corsOrigins.length ? corsOrigins : '*' });
   app.enableShutdownHooks();
 
   setupSwagger(app);

@@ -76,6 +76,23 @@ export class DriversService {
     return null;
   }
 
+  /** Tells admins there are documents waiting for review. */
+  private emitKycSubmitted(
+    driver: Pick<Driver, 'id' | 'userId' | 'vehicleType' | 'vehiclePlate'> & {
+      user?: { name?: string | null } | null;
+    },
+    resubmission: boolean,
+  ) {
+    this.events.emit('driver.kyc-submitted', {
+      driverId: driver.id,
+      userId: driver.userId,
+      name: driver.user?.name ?? null,
+      vehicleType: driver.vehicleType,
+      vehiclePlate: driver.vehiclePlate,
+      resubmission,
+    });
+  }
+
   private withDebt<T extends Pick<Driver, 'currentDebt' | 'debtLimit'>>(driver: T) {
     return { ...driver, debt: this.debtStatus(driver) };
   }
@@ -160,6 +177,7 @@ export class DriversService {
         return created;
       });
 
+      this.emitKycSubmitted(driver, false);
       return ok(driver);
     } catch (e) {
       await this.discardUploads(uploads);
@@ -431,6 +449,7 @@ export class DriversService {
         metadata: { photos: uploads.length, newStatus: KycStatus.PENDING },
       });
 
+      this.emitKycSubmitted(driver, true);
       return ok(driver);
     } catch (e) {
       await this.discardUploads(uploads);

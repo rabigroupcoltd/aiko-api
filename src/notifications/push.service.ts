@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { DevicePlatform, UserRole } from '@prisma/client';
 import { MulticastMessage } from 'firebase-admin/messaging';
 import { FirebaseService } from '../firebase/firebase.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -42,15 +43,60 @@ export class PushService {
       return EMPTY;
     }
 
+    // Browser registrations belong to the admin dashboard; app pushes stay on phones.
     const devices = await this.prisma.deviceToken.findMany({
-      where: { userId: { in: recipients } },
+      where: { userId: { in: recipients }, platform: { not: DevicePlatform.WEB } },
       select: { token: true },
     });
 
-    const tokens = devices.map((device) => device.token);
-    if (tokens.length === 0) return EMPTY;
+    const totals = await this.sendToTokens(
+      devices.map((device) => device.token),
+      this.buildMessage(message),
+      message.type,
+    );
 
-    const payload = this.buildMessage(message);
+    this.logger.debug(
+      `${message.type} -> ${recipients.length} user(s): ${totals.sent} sent, ` +
+        `${totals.failed} failed, ${totals.pruned} pruned`,
+    );
+
+    return totals;
+  }
+
+  /**
+   * Web push to every browser an admin enabled alerts in. Data-only, so the
+   * dashboard's service worker decides how to show it (and stays quiet when a
+   * dashboard tab is already on screen — the socket covers that case).
+   */
+  async sendToAdminBrowsers(data: Record<string, string | number | boolean | null | undefined>, ttlSeconds = 3600) {
+    if (!this.firebase.messaging) return EMPTY;
+
+    const devices = await this.prisma.deviceToken.findMany({
+      where: {
+        platform: DevicePlatform.WEB,
+        user: { roles: { has: UserRole.ADMIN }, isBlocked: false },
+      },
+      select: { token: true },
+    });
+
+    return this.sendToTokens(
+      devices.map((device) => device.token),
+      {
+        data: stringifyData(data),
+        webpush: { headers: { Urgency: 'high', TTL: String(ttlSeconds) } },
+      },
+      'ADMIN_ALERT',
+    );
+  }
+
+  private async sendToTokens(
+    tokens: string[],
+    payload: Omit<MulticastMessage, 'tokens'>,
+    label: string,
+  ): Promise<PushResult> {
+    const messaging = this.firebase.messaging;
+    if (!messaging || tokens.length === 0) return { ...EMPTY };
+
     const totals = { ...EMPTY };
 
     for (let index = 0; index < tokens.length; index += MAX_TOKENS_PER_BATCH) {
@@ -64,15 +110,10 @@ export class PushService {
         totals.failed += outcome.failed;
         totals.pruned += outcome.pruned;
       } catch (e: any) {
-        this.logger.error(`FCM send failed for ${message.type}: ${e?.message}`);
+        this.logger.error(`FCM send failed for ${label}: ${e?.message}`);
         totals.failed += batch.length;
       }
     }
-
-    this.logger.debug(
-      `${message.type} -> ${recipients.length} user(s): ${totals.sent} sent, ` +
-        `${totals.failed} failed, ${totals.pruned} pruned`,
-    );
 
     return totals;
   }

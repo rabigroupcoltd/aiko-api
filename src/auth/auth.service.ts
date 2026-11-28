@@ -10,6 +10,7 @@ import {
   ok,
   unauthorized,
 } from '../common/responses/response.types';
+import { RideEventsService } from '../events/ride-events.service';
 import { FirebaseIdentity, FirebaseService } from '../firebase/firebase.service';
 import {
   ONBOARDING_DRIVER_SELECT,
@@ -32,6 +33,7 @@ export class AuthService {
     private firebase: FirebaseService,
     private onboarding: OnboardingService,
     private response: ResponsesService,
+    private events: RideEventsService,
   ) {}
 
   async signInWithFirebase(dto: FirebaseSignInDto): Promise<ServiceResult> {
@@ -47,6 +49,15 @@ export class AuthService {
       const user = existing
         ? await this.linkExisting(existing, identity)
         : await this.createFromIdentity(identity);
+
+      if (!existing) {
+        this.events.emit('user.registered', {
+          id: user.id,
+          name: user.name,
+          email: user.email,
+          phone: user.phone,
+        });
+      }
 
       return ok({
         isNewUser: !existing,

@@ -24,7 +24,10 @@ export type RideEventName =
   | 'driver.unavailable'
   | 'driver.location'
   | 'driver.kyc-updated'
-  | 'driver.went-dark';
+  | 'driver.went-dark'
+  | 'driver.kyc-submitted'
+  | 'user.registered'
+  | 'admin.alert';
 
 export interface RideEvent<T = any> {
   name: RideEventName;
