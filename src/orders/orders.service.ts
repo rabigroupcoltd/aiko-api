@@ -35,6 +35,7 @@ import { FareQuote, PricingService } from '../pricing/pricing.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../redis/redis.service';
 import { CreateOrderDto, ListOrdersQueryDto, RateOrderDto, SendMessageDto } from './dto/order.dto';
+import { withOrderCode } from './order-code';
 
 const TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   [OrderStatus.PENDING]: [OrderStatus.ACCEPTED, OrderStatus.CANCELLED],
@@ -126,8 +127,9 @@ export class OrdersService {
       const quote = quoted.body as FareQuote;
       const toMarketplace = dto.dispatch === true;
 
-      const order = await this.prisma.order.create({
+      const order = await withOrderCode((code) => this.prisma.order.create({
         data: {
+          code,
           userId,
           vehicleType: dto.vehicleType as VehicleType,
           description: dto.description,
@@ -156,7 +158,7 @@ export class OrdersService {
           ...(dto.rideRequestId ? { rideRequest: { connect: { id: dto.rideRequestId } } } : {}),
         },
         include: ORDER_INCLUDE,
-      });
+      }));
 
       this.events.emit('order.created', order);
 
@@ -190,8 +192,9 @@ export class OrdersService {
       const fare = fareOverride ?? quote.fare;
       const platformFee = Math.round((fare * rule.platformFeePercent) / 100);
 
-      const order = await this.prisma.order.create({
+      const order = await withOrderCode((code) => this.prisma.order.create({
         data: {
+          code,
           userId: request.userId,
           driverId,
           vehicleType: request.vehicleType,
@@ -216,7 +219,7 @@ export class OrdersService {
           acceptedAt: new Date(),
         },
         include: ORDER_INCLUDE,
-      });
+      }));
 
       await this.prisma.driver.update({
         where: { id: driverId },
@@ -417,6 +420,8 @@ export class OrdersService {
           const driver = order.driver;
           return {
             orderId: order.id,
+            // The customer's own orders only, so the pickup code is safe to include.
+            code: order.code,
             status: order.status,
             description: order.description,
             vehicleType: order.vehicleType,

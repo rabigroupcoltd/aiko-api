@@ -11,6 +11,8 @@ export interface Point {
 
 export interface RouteStop extends Point {
   orderId: string;
+  /** The order's pickup code. Route plans only ever go to the rider carrying the order. */
+  code?: string | null;
   kind: StopKind;
   address: string;
   phone?: string | null;
@@ -34,6 +36,7 @@ export interface RoutePlan {
 
 export interface RoutableOrder {
   id: string;
+  code?: string | null;
   status: OrderStatus;
   pickupLat: number;
   pickupLng: number;
@@ -48,6 +51,7 @@ export interface RoutableOrder {
 export function stopsFor(order: RoutableOrder): RouteStop[] {
   const dropoff: RouteStop = {
     orderId: order.id,
+    code: order.code ?? null,
     kind: 'DROPOFF',
     lat: order.dropoffLat,
     lng: order.dropoffLng,
@@ -61,6 +65,7 @@ export function stopsFor(order: RoutableOrder): RouteStop[] {
   return [
     {
       orderId: order.id,
+      code: order.code ?? null,
       kind: 'PICKUP',
       lat: order.pickupLat,
       lng: order.pickupLng,

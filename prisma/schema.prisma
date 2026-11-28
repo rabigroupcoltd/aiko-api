@@ -372,6 +372,9 @@ model RideBid {
 
 model Order {
   id                 String        @id @default(uuid())
+  // Short code read aloud at pickup, e.g. "KMX-472". Shown only to the
+  // customer and the assigned rider. Null only on orders made before it existed.
+  code               String?       @unique @db.VarChar(8)
   userId             String
   driverId           String?
   vehicleType        VehicleType
