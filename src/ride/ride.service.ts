@@ -27,6 +27,7 @@ import { FareQuote, PricingService } from '../pricing/pricing.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { QueuesService } from '../queues/queues.service';
 import { RedisService } from '../redis/redis.service';
+import { PlatformSettingsService } from '../settings/platform-settings.service';
 import {
   AcceptDriverDto,
   CancelRideRequestDto,
@@ -67,7 +68,29 @@ export class RideService implements OnModuleInit {
     private events: RideEventsService,
     private queues: QueuesService,
     private response: ResponsesService,
+    private settings: PlatformSettingsService,
   ) {}
+
+  /**
+   * Riders to offer a request to: every online rider when DISPATCH_IGNORE_DISTANCE
+   * is on, otherwise those within `radiusKm` of the pickup.
+   */
+  private matchDrivers(
+    pickup: { lat: number; lng: number },
+    vehicleType: VehicleType | string,
+    radiusKm: number,
+  ) {
+    if (this.settings.ignoresDispatchDistance()) {
+      return this.drivers.onlineDrivers({ vehicleType, pickup });
+    }
+    return this.drivers.nearbyDrivers({
+      lat: pickup.lat,
+      lng: pickup.lng,
+      radiusKm,
+      limit: MAX_MATCHES,
+      vehicleType: vehicleType as VehicleType,
+    });
+  }
 
   onModuleInit() {
     this.events.on<any>('driver.available').subscribe(({ payload }) => {
@@ -95,13 +118,11 @@ export class RideService implements OnModuleInit {
       });
       if (active) return conflict('You already have an open ride request');
 
-      const nearby = await this.drivers.nearbyDrivers({
-        lat: dto.pickupLat,
-        lng: dto.pickupLng,
-        radiusKm: dto.radiusKm ?? SEARCH_RADIUS_KM,
-        limit: MAX_MATCHES,
-        vehicleType: dto.vehicleType,
-      });
+      const nearby = await this.matchDrivers(
+        { lat: dto.pickupLat, lng: dto.pickupLng },
+        dto.vehicleType,
+        dto.radiusKm ?? SEARCH_RADIUS_KM,
+      );
 
       const request = await this.prisma.rideRequest.create({
         data: {
@@ -147,13 +168,11 @@ export class RideService implements OnModuleInit {
       return null;
     }
 
-    const nearby = await this.drivers.nearbyDrivers({
-      lat: request.pickupLat,
-      lng: request.pickupLng,
-      radiusKm: SEARCH_RADIUS_KM * (attempt + 1),
-      limit: MAX_MATCHES,
-      vehicleType: request.vehicleType,
-    });
+    const nearby = await this.matchDrivers(
+      { lat: request.pickupLat, lng: request.pickupLng },
+      request.vehicleType,
+      SEARCH_RADIUS_KM * (attempt + 1),
+    );
 
     const fresh = nearby.filter((driver) => !request.matchedDriverIds.includes(driver.driverId));
     if (fresh.length === 0) return [];
@@ -394,7 +413,8 @@ export class RideService implements OnModuleInit {
     lng: number;
   }): Promise<void> {
     const { driverId, lat, lng } = payload ?? ({} as any);
-    if (!driverId || lat == null || lng == null) return;
+    if (!driverId) return;
+    if ((lat == null || lng == null) && !this.settings.ignoresDispatchDistance()) return;
 
     const claimed = await this.redis.client.set(
       sweepKey(driverId),
@@ -426,14 +446,21 @@ export class RideService implements OnModuleInit {
     this.logger.log(`Backfilled ${fresh.length} open request(s) to driver ${driverId}`);
   }
 
+  /**
+   * Open requests for this rider. With distance ignored, every open request is
+   * returned whatever the radius, and a rider with no known position gets
+   * pickupDistanceKm 0 (the driver app formats it as a number).
+   */
   private async openRequestsNear(
     driver: Driver,
-    lat: number,
-    lng: number,
+    lat: number | null,
+    lng: number | null,
     radiusKm: number,
     limit: number,
   ) {
-    const box = boundingBox(lat, lng, radiusKm);
+    const known = lat != null && lng != null;
+    const anyDistance = this.settings.ignoresDispatchDistance() || !known;
+    const box = anyDistance ? null : boundingBox(lat!, lng!, radiusKm);
 
     const candidates = await this.prisma.rideRequest.findMany({
       where: {
@@ -441,8 +468,12 @@ export class RideService implements OnModuleInit {
         expiresAt: { gt: new Date() },
         vehicleType: driver.vehicleType,
         orderId: null,
-        pickupLat: { gte: box.minLat, lte: box.maxLat },
-        pickupLng: { gte: box.minLng, lte: box.maxLng },
+        ...(box
+          ? {
+              pickupLat: { gte: box.minLat, lte: box.maxLat },
+              pickupLng: { gte: box.minLng, lte: box.maxLng },
+            }
+          : {}),
         userId: { not: driver.userId },
       },
       include: REQUEST_INCLUDE,
@@ -455,10 +486,12 @@ export class RideService implements OnModuleInit {
     return candidates
       .map((request) => ({
         ...request,
-        pickupDistanceKm: round2(haversineKm(lat, lng, request.pickupLat, request.pickupLng)),
+        pickupDistanceKm: known
+          ? round2(haversineKm(lat!, lng!, request.pickupLat, request.pickupLng))
+          : 0,
         secondsRemaining: Math.max(0, Math.round((request.expiresAt.getTime() - now) / 1000)),
       }))
-      .filter((request) => request.pickupDistanceKm <= radiusKm)
+      .filter((request) => anyDistance || request.pickupDistanceKm <= radiusKm)
       .sort((a, b) => a.pickupDistanceKm - b.pickupDistanceKm)
       .slice(0, limit);
   }

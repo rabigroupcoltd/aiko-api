@@ -1,0 +1,127 @@
+name: Road routing (OSRM)
+
+# Keeps the server's road router (OSRM) installed and its map data fresh.
+#
+# - After every deploy (called from deploy.yml): asks the server whether the
+#   router is running. If it is, nothing else happens. If not, builds the
+#   routing data here on GitHub's runner — the server never needs the RAM the
+#   build takes — uploads it, and installs it.
+# - Every Sunday: rebuilds from the latest OpenStreetMap data.
+# - By hand (Actions → Run workflow): tick "force" to rebuild now.
+#
+# The server side is /usr/local/sbin/aiko-osrm, installed by
+# deploy/server-setup.sh. Until that has been run, this workflow only warns.
+
+on:
+  workflow_call:
+    inputs:
+      force:
+        type: boolean
+        default: false
+      soft-fail:
+        description: Never fail the calling workflow (a deploy must not fail over routing).
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Rebuild the map data even if the router is running
+        type: boolean
+        default: false
+  schedule:
+    - cron: '30 2 * * 0' # Sundays 02:30 UTC
+
+concurrency:
+  group: osrm-data
+  cancel-in-progress: false
+
+env:
+  APP_DIR: /var/www/aiko-api
+  # Data and router must use the same OSRM version; the tag travels with the data.
+  OSRM_IMAGE: ghcr.io/project-osrm/osrm-backend:v5.27.1
+  # west,south,east,north — Niger State plus the FCT.
+  OSRM_BBOX: 3.0,8.0,7.8,11.8
+
+jobs:
+  check:
+    name: Check the router
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: ${{ inputs.soft-fail == true }}
+    outputs:
+      status: ${{ steps.ensure.outputs.status }}
+    steps:
+      - name: Configure SSH
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/deploy_key ~/.ssh/known_hosts
+
+      - name: Ensure the router is running
+        id: ensure
+        env:
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          USER: ${{ secrets.DEPLOY_USER }}
+          PORT: ${{ secrets.DEPLOY_PORT || '22' }}
+        run: |
+          out="$(ssh -i ~/.ssh/deploy_key -p "$PORT" "$USER@$HOST" 'sudo -n /usr/local/sbin/aiko-osrm ensure' 2>&1)" || true
+          echo "$out"
+          status="$(printf '%s\n' "$out" | sed -n 's/^OSRM_STATUS=//p' | tail -n1)"
+          if [[ -z "$status" ]]; then
+            status=unprovisioned
+            echo "::warning title=Road routing not set up::The server has no aiko-osrm helper yet. Run deploy/server-setup.sh on the server once (as root), then re-run this workflow."
+          fi
+          echo "Router status: $status"
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+
+  build-and-install:
+    name: Build and install map data
+    needs: check
+    # Missing or broken data: always. Healthy: only on the weekly refresh or when forced.
+    if: >-
+      needs.check.outputs.status == 'needs-data' ||
+      (needs.check.outputs.status == 'running' && (github.event_name == 'schedule' || inputs.force == true))
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    continue-on-error: ${{ inputs.soft-fail == true }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build routing data
+        run: bash deploy/osrm-build.sh osrm-data.tgz
+
+      - name: Configure SSH
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/deploy_key ~/.ssh/known_hosts
+
+      - name: Upload to the server
+        env:
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          USER: ${{ secrets.DEPLOY_USER }}
+          PORT: ${{ secrets.DEPLOY_PORT || '22' }}
+        run: |
+          ssh -i ~/.ssh/deploy_key -p "$PORT" "$USER@$HOST" "mkdir -p '$APP_DIR/osrm-upload'"
+          scp -i ~/.ssh/deploy_key -P "$PORT" osrm-data.tgz "$USER@$HOST:$APP_DIR/osrm-upload/osrm-data.tgz"
+
+      - name: Install on the server
+        env:
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          USER: ${{ secrets.DEPLOY_USER }}
+          PORT: ${{ secrets.DEPLOY_PORT || '22' }}
+        run: |
+          out="$(ssh -i ~/.ssh/deploy_key -p "$PORT" "$USER@$HOST" 'sudo -n /usr/local/sbin/aiko-osrm install' 2>&1)" && code=0 || code=$?
+          echo "$out"
+          if [[ $code -ne 0 ]] || ! grep -q '^OSRM_STATUS=installed' <<<"$out"; then
+            echo "::error title=Road routing install failed::See the log above. The previous data (if any) was kept."
+            exit 1
+          fi

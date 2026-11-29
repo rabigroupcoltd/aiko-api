@@ -156,10 +156,12 @@ grep -qF "$(cat "${KEY}.pub")" "${DEPLOY_HOME}/.ssh/authorized_keys" \
 chown -R "$DEPLOY_USER:$DEPLOY_USER" "${DEPLOY_HOME}/.ssh"
 chmod 600 "${DEPLOY_HOME}/.ssh/authorized_keys"
 
-# Let the deploy user restart only this service, nothing else.
+# Let the deploy user restart only this service, and run the two fixed OSRM
+# commands (root-owned script installed below, no free arguments) — nothing else.
 SYSTEMCTL="$(command -v systemctl)"
+OSRM_CMD="/usr/local/sbin/aiko-osrm"
 cat > /etc/sudoers.d/${APP_NAME} <<EOF
-${DEPLOY_USER} ALL=(root) NOPASSWD: ${SYSTEMCTL} restart ${APP_NAME}, ${SYSTEMCTL} status ${APP_NAME}, ${SYSTEMCTL} is-active ${APP_NAME}
+${DEPLOY_USER} ALL=(root) NOPASSWD: ${SYSTEMCTL} restart ${APP_NAME}, ${SYSTEMCTL} status ${APP_NAME}, ${SYSTEMCTL} is-active ${APP_NAME}, ${OSRM_CMD} ensure, ${OSRM_CMD} install
 EOF
 chmod 440 /etc/sudoers.d/${APP_NAME}
 visudo -cf /etc/sudoers.d/${APP_NAME}
@@ -200,6 +202,143 @@ else
 fi
 chown "$DEPLOY_USER:$DEPLOY_USER" "$ENV_FILE"
 chmod 600 "$ENV_FILE"
+
+# ---------------------------------------------------- road routing (OSRM) ----
+# The routing data is built by GitHub Actions (.github/workflows/osrm.yml), not
+# here — the build needs more RAM than this server should spare. This server
+# only runs the small router. Each deploy asks `aiko-osrm ensure`; when no
+# router is running yet, the workflow builds the data, uploads it to
+# ${APP_DIR}/osrm-upload/ and calls `aiko-osrm install`.
+log "Road routing (OSRM): Docker and the aiko-osrm helper"
+command -v docker >/dev/null 2>&1 || apt-get install -y docker.io
+systemctl enable --now docker
+install -d -o "$DEPLOY_USER" -g "$DEPLOY_USER" "$APP_DIR/osrm-upload"
+rm -f /etc/cron.d/aiko-osrm   # the weekly refresh is a scheduled workflow now
+
+# Root-owned and not writable by the deploy user: sudo lets the deploy user run
+# exactly `aiko-osrm ensure` and `aiko-osrm install`, so this file must be the
+# only thing deciding what those do. Re-run this setup script to update it.
+cat > "$OSRM_CMD" <<'OSRM_SCRIPT'
+#!/usr/bin/env bash
+# aiko-osrm — runs the road router for the Aiko API. Installed by server-setup.sh.
+#   aiko-osrm ensure   Router healthy? Done. Built data present? Start it.
+#                      Otherwise report that data is needed.
+#   aiko-osrm install  Install data uploaded by GitHub Actions to the fixed
+#                      upload path, switch to it, roll back if it fails.
+# The last line of output is always OSRM_STATUS=<state> for the workflow.
+set -euo pipefail
+
+APP_NAME="aiko-api"
+APP_DIR="/var/www/${APP_NAME}"
+ENV_FILE="${APP_DIR}/shared/.env"
+UPLOAD="${APP_DIR}/osrm-upload/osrm-data.tgz"
+OSRM_DIR="/opt/osrm"
+CONTAINER="aiko-osrm"
+PORT=5000
+TEST_URL="http://127.0.0.1:${PORT}/route/v1/driving/6.5444,9.5836;6.5232,9.6421?overview=false"
+# Only official OSRM images may be started, whatever the upload says.
+IMAGE_RE='^ghcr\.io/project-osrm/osrm-backend:v[0-9]+(\.[0-9]+)*$'
+# Only these plain files may be in an upload.
+ENTRY_RE='^(region\.osrm(\.[a-z_]+)?|osrm-image\.txt)$'
+
+status() { echo "OSRM_STATUS=$1"; exit "${2:-0}"; }
+fail() { echo "error: $*" >&2; status failed 1; }
+
+[[ $EUID -eq 0 ]] || fail "must run as root (sudo)"
+
+exec 9>/run/aiko-osrm.lock
+flock -n 9 || status busy
+
+healthy() { curl -fs --max-time 5 "$TEST_URL" 2>/dev/null | grep -q '"code":"Ok"'; }
+
+wait_healthy() {
+  for _ in $(seq 1 45); do
+    healthy && return 0
+    sleep 2
+  done
+  return 1
+}
+
+has_data() { [[ -f "$1/region.osrm.partition" && -f "$1/osrm-image.txt" ]]; }
+
+start_router() {
+  local image
+  image="$(head -n1 "$OSRM_DIR/live/osrm-image.txt")"
+  [[ "$image" =~ $IMAGE_RE ]] || fail "unexpected image '$image'"
+  docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+  docker run -d --name "$CONTAINER" --restart unless-stopped \
+    -p "127.0.0.1:${PORT}:5000" -v "$OSRM_DIR/live:/data:ro" \
+    "$image" osrm-routed --algorithm mld --max-table-size 200 /data/region.osrm >/dev/null
+  wait_healthy
+}
+
+# Point the API at the router once, the first time it is healthy.
+use_in_api() {
+  if [[ -f "$ENV_FILE" ]] && ! grep -q '^OSRM_URL=' "$ENV_FILE"; then
+    printf '\n# Road routing: the local OSRM router (managed by aiko-osrm)\nOSRM_URL=http://127.0.0.1:%s\n' "$PORT" >> "$ENV_FILE"
+    systemctl restart "$APP_NAME" || true
+    echo "Set OSRM_URL in the API .env and restarted the API"
+  fi
+}
+
+case "${1:-}" in
+  ensure)
+    if healthy; then use_in_api; status running; fi
+    if has_data "$OSRM_DIR/live"; then
+      echo "Router not answering; starting it from the installed data"
+      if start_router; then use_in_api; status running; fi
+      echo "The installed data would not start; it will be rebuilt"
+    fi
+    status needs-data
+    ;;
+
+  install)
+    [[ -f "$UPLOAD" ]] || fail "no upload at $UPLOAD"
+
+    # Plain files with known names only: no paths, links or devices.
+    # GNU tar -tv: perms owner/group size date time name
+    while read -r perms _ _ _ _ name; do
+      [[ "$perms" == -* ]] || fail "upload contains a non-regular entry: $name"
+      [[ "$name" =~ $ENTRY_RE ]] || fail "upload contains an unexpected file: $name"
+    done < <(tar -tvzf "$UPLOAD")
+
+    rm -rf "$OSRM_DIR/next"
+    install -d "$OSRM_DIR/next"
+    tar -xzf "$UPLOAD" -C "$OSRM_DIR/next" --no-same-owner --no-same-permissions
+    has_data "$OSRM_DIR/next" || fail "upload is missing routing files"
+    image="$(head -n1 "$OSRM_DIR/next/osrm-image.txt")"
+    [[ "$image" =~ $IMAGE_RE ]] || fail "unexpected image '$image'"
+    docker pull -q "$image" >/dev/null
+
+    rm -rf "$OSRM_DIR/previous"
+    [[ -d "$OSRM_DIR/live" ]] && mv "$OSRM_DIR/live" "$OSRM_DIR/previous"
+    mv "$OSRM_DIR/next" "$OSRM_DIR/live"
+
+    if start_router; then
+      rm -rf "$OSRM_DIR/previous"
+      rm -f "$UPLOAD"
+      use_in_api
+      status installed
+    fi
+
+    echo "New data did not come up; rolling back" >&2
+    rm -rf "$OSRM_DIR/failed"
+    mv "$OSRM_DIR/live" "$OSRM_DIR/failed"
+    if [[ -d "$OSRM_DIR/previous" ]]; then
+      mv "$OSRM_DIR/previous" "$OSRM_DIR/live"
+      start_router || true
+    fi
+    fail "install failed (kept at $OSRM_DIR/failed for inspection)"
+    ;;
+
+  *)
+    echo "usage: aiko-osrm ensure|install" >&2
+    status failed 2
+    ;;
+esac
+OSRM_SCRIPT
+chown root:root "$OSRM_CMD"
+chmod 755 "$OSRM_CMD"
 
 # ---------------------------------------------------------- systemd unit ----
 log "Installing systemd service '${APP_NAME}'"

@@ -54,6 +54,11 @@ export class PlatformSettingsService implements OnModuleInit {
     return this.cache.get(key) ?? PLATFORM_SETTINGS[key].default;
   }
 
+  /** True when dispatch should offer work to every online rider, regardless of where they are. */
+  ignoresDispatchDistance(): boolean {
+    return this.getNumber('DISPATCH_IGNORE_DISTANCE') === 1;
+  }
+
   workHours(at: Date = new Date()): WorkHours {
     return workHours(
       this.getNumber('DRIVER_SHIFT_START_MINUTE'),
@@ -108,6 +113,9 @@ export class PlatformSettingsService implements OnModuleInit {
       }
       if (definition.format === 'time' && !Number.isInteger(value)) {
         return badRequest(`${definition.label} must be a whole number of minutes`);
+      }
+      if (definition.format === 'toggle' && value !== 0 && value !== 1) {
+        return badRequest(`${definition.label} must be 0 (off) or 1 (on)`);
       }
 
       const row = await this.prisma.platformSetting.upsert({

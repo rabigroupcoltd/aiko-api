@@ -69,7 +69,9 @@ export class DispatchService implements OnModuleInit {
     );
 
     this.logger.log(
-      `Order ${order.id} dispatched to ${targets.length} driver(s) within ${radiusKm} km`,
+      this.settings.ignoresDispatchDistance()
+        ? `Order ${order.id} dispatched to ${targets.length} online driver(s), distance ignored`
+        : `Order ${order.id} dispatched to ${targets.length} driver(s) within ${radiusKm} km`,
     );
 
     return targets;
@@ -200,7 +202,9 @@ export class DispatchService implements OnModuleInit {
     lng: number;
   }): Promise<void> {
     const { driverId, lat, lng } = payload ?? ({} as any);
-    if (!driverId || lat == null || lng == null) return;
+    const ignoreDistance = this.settings.ignoresDispatchDistance();
+    if (!driverId) return;
+    if (!ignoreDistance && (lat == null || lng == null)) return;
 
     const claimed = await this.redis.client.set(
       sweepKey(driverId),
@@ -233,6 +237,7 @@ export class DispatchService implements OnModuleInit {
 
     const within = open
       .filter((order) => {
+        if (ignoreDistance) return true;
         const radius = order.searchRadiusKm ?? INITIAL_DRIVER_RADIUS_KM;
         return haversineKm(lat, lng, order.pickupLat, order.pickupLng) <= radius;
       })
@@ -256,13 +261,18 @@ export class DispatchService implements OnModuleInit {
   }
 
   private async eligibleDrivers(order: Order, radiusKm: number): Promise<DispatchTarget[]> {
-    const nearby = await this.drivers.nearbyDrivers({
-      lat: order.pickupLat,
-      lng: order.pickupLng,
-      radiusKm,
-      limit: 30,
-      vehicleType: order.vehicleType,
-    });
+    const nearby = this.settings.ignoresDispatchDistance()
+      ? await this.drivers.onlineDrivers({
+          vehicleType: order.vehicleType,
+          pickup: { lat: order.pickupLat, lng: order.pickupLng },
+        })
+      : await this.drivers.nearbyDrivers({
+          lat: order.pickupLat,
+          lng: order.pickupLng,
+          radiusKm,
+          limit: 30,
+          vehicleType: order.vehicleType,
+        });
 
     if (nearby.length === 0) return [];
 

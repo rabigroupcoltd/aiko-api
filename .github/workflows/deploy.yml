@@ -65,3 +65,12 @@ jobs:
         run: |
           ssh -i ~/.ssh/deploy_key -p "$PORT" "$USER@$HOST" \
             "bash -s ${GITHUB_SHA}" < deploy/remote-deploy.sh
+
+  # Road routing: a ~1 s check when the router is already running; builds and
+  # installs the map data only when it is missing. Never fails the deploy.
+  osrm:
+    needs: deploy
+    uses: ./.github/workflows/osrm.yml
+    with:
+      soft-fail: true
+    secrets: inherit

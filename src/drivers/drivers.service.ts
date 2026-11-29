@@ -10,6 +10,7 @@ import {
   VehicleType,
 } from '@prisma/client';
 import { JwtUser } from '../common/current-user.decorator';
+import { haversineKm } from '../common/geo.util';
 import { CONTACT_USER_SELECT, PUBLIC_USER_SELECT } from '../common/prisma.selects';
 import { ResponsesService } from '../common/responses/responses.service';
 import {
@@ -113,6 +114,15 @@ export class DriversService {
       // replaces every earlier photo, so it must carry the full set again.
       const missing = missingApplicationPhotos(parsePhotoTypes(dto.photoTypes, files.length));
       if (missing) return badRequest(missing);
+
+      // The selfie check is optional for customers but required to ride.
+      const owner = await this.prisma.user.findUnique({
+        where: { id: userId },
+        select: { profilePhotoUrl: true, livenessPassedAt: true },
+      });
+      if (!owner?.profilePhotoUrl || !owner.livenessPassedAt) {
+        return badRequest('Take the selfie check before sending your documents.');
+      }
 
       const existing = await this.prisma.driver.findUnique({ where: { userId } });
       if (existing) {
@@ -559,7 +569,9 @@ export class DriversService {
   }
 
   private announceAvailable(driver: Driver, lat: number | null, lng: number | null) {
-    if (lat == null || lng == null) return;
+    // With distance ignored a rider without a known position still gets the
+    // open orders, so the sweep must run for them too.
+    if ((lat == null || lng == null) && !this.settings.ignoresDispatchDistance()) return;
 
     this.events.emit('driver.available', {
       driverId: driver.id,
@@ -732,6 +744,69 @@ export class DriversService {
     } catch (e) {
       return this.response.errorHandler(e);
     }
+  }
+
+  /**
+   * Every rider who has switched themselves online and is allowed to work right
+   * now, wherever they are. Used when DISPATCH_IGNORE_DISTANCE is on. Presence
+   * comes from the database toggle, not the location stream, so a rider whose
+   * location never reached us is still included. Position and distance are
+   * filled in when we happen to know them, and are null otherwise.
+   */
+  async onlineDrivers(query: {
+    vehicleType?: VehicleType | string;
+    pickup?: { lat: number; lng: number };
+    limit?: number;
+  }) {
+    const drivers = await this.prisma.driver.findMany({
+      where: {
+        isAvailable: true,
+        kycStatus: KycStatus.APPROVED,
+        isBlocked: false,
+        ...(query.vehicleType ? { vehicleType: query.vehicleType as VehicleType } : {}),
+      },
+      include: { user: { select: CONTACT_USER_SELECT } },
+      orderBy: { updatedAt: 'desc' },
+      take: query.limit ?? 500,
+    });
+
+    const working = drivers.filter((driver) => !this.workBlockReason(driver));
+    if (working.length === 0) return [];
+
+    const positions = await Promise.all(
+      working.map((driver) =>
+        this.redis.getDriverLocation(driver.id, driver.vehicleType).catch(() => null),
+      ),
+    );
+
+    return working.map((driver, index) => {
+      const position = positions[index];
+      const lat = position?.lat ?? null;
+      const lng = position?.lng ?? null;
+      const distanceKm =
+        lat != null && lng != null && query.pickup
+          ? Math.round(haversineKm(lat, lng, query.pickup.lat, query.pickup.lng) * 100) / 100
+          : null;
+
+      return {
+        driverId: driver.id,
+        lat,
+        lng,
+        distanceKm,
+        heading: position?.heading,
+        speedKph: position?.speedKph,
+        accuracyMeters: position?.accuracyMeters,
+        recordedAt: position?.recordedAt ?? null,
+        vehicleType: driver.vehicleType,
+        vehicleModel: driver.vehicleModel,
+        vehiclePlate: driver.vehiclePlate,
+        vehicleColor: driver.vehicleColor,
+        rating: driver.rating,
+        totalTrips: driver.totalTrips,
+        name: driver.user.name,
+        phone: driver.user.phone,
+      };
+    });
   }
 
   async nearbyDrivers(query: NearbyDriversQueryDto) {

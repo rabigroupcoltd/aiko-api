@@ -52,6 +52,7 @@ const service = new MarketplaceService(
   new OrderCompatibilityService(routes),
   new RideEventsService(),
   new ResponsesService(),
+  { ignoresDispatchDistance: () => false } as any,
 );
 
 async function seed() {

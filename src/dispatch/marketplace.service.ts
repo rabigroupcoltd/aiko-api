@@ -14,6 +14,7 @@ import {
 import { DriversService } from '../drivers/drivers.service';
 import { RideEventsService } from '../events/ride-events.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { PlatformSettingsService } from '../settings/platform-settings.service';
 import {
   ALLOW_INCOMPATIBLE_RESERVATION,
   DRIVER_ACTIVE_STATUSES,
@@ -65,6 +66,7 @@ export class MarketplaceService {
     private compatibility: OrderCompatibilityService,
     private events: RideEventsService,
     private response: ResponsesService,
+    private settings: PlatformSettingsService,
   ) {}
 
   async available(userId: string, query: MarketplaceQueryDto): Promise<ServiceResult> {
@@ -73,9 +75,10 @@ export class MarketplaceService {
       if (gate.error) return gate;
 
       const driver = gate.body as Driver;
+      const ignoreDistance = this.settings.ignoresDispatchDistance();
 
       const origin = await this.resolveOrigin(driver, query);
-      if (!origin) {
+      if (!origin && !ignoreDistance) {
         return badRequest('We do not know where you are yet — turn location on and try again');
       }
 
@@ -93,17 +96,29 @@ export class MarketplaceService {
       const radiusKm = query.radiusKm ?? INITIAL_DRIVER_RADIUS_KM;
       const limit = query.limit ?? MARKETPLACE_PAGE_SIZE;
 
-      const candidates = await this.openOrdersNear(driver, origin, radiusKm, limit);
+      const candidates = await this.openOrdersNear(
+        driver,
+        ignoreDistance ? null : origin,
+        radiusKm,
+        limit,
+      );
 
       const speedKph = await this.routes.speedFor(driver.vehicleType);
-      const baselineKm = bestRouteLengthKm(
-        origin,
-        currentOrders.flatMap((order) => stopsFor(order as unknown as RoutableOrder)),
-      );
+      const baselineKm = origin
+        ? bestRouteLengthKm(
+            origin,
+            currentOrders.flatMap((order) => stopsFor(order as unknown as RoutableOrder)),
+          )
+        : 0;
 
       const scored: MarketplaceCard[] = [];
 
       for (const order of candidates) {
+        if (!origin) {
+          scored.push(this.toCard(order, unscoredFit()));
+          continue;
+        }
+
         const compatibility = await this.compatibility.evaluate({
           driverId: driver.id,
           vehicleType: driver.vehicleType,
@@ -114,7 +129,11 @@ export class MarketplaceService {
           speedKph,
         });
 
-        scored.push(this.toCard(order, compatibility));
+        // With distance ignored the score still ranks the list, but a long
+        // detour no longer stops the rider from accepting.
+        scored.push(
+          this.toCard(order, ignoreDistance ? { ...compatibility, compatible: true } : compatibility),
+        );
       }
 
       scored.sort(rankCards);
@@ -150,24 +169,33 @@ export class MarketplaceService {
         );
       }
 
-      const origin = await this.routes.driverPosition(driver.id, driver.vehicleType);
-      if (!origin) return badRequest('We do not know where you are yet');
-
       const currentOrders = await this.routes.activeOrders(driver.id);
+      let compatibility: CompatibilityResult = unscoredFit();
 
-      const compatibility = await this.compatibility.evaluate({
-        driverId: driver.id,
-        vehicleType: driver.vehicleType,
-        origin,
-        currentOrders,
-        candidate: order as unknown as RoutableOrder,
-      });
-
-      if (!compatibility.compatible && !ALLOW_INCOMPATIBLE_RESERVATION) {
+      if (this.settings.ignoresDispatchDistance()) {
+        // No position needed and no detour limits — only the order cap applies,
+        // and claim() below enforces it again atomically.
         if (currentOrders.length >= MAX_RESERVED_ORDERS_PER_DRIVER) {
           return badRequest('MAX_ORDER_CAPACITY_REACHED');
         }
-        return badRequest(compatibility.reason);
+      } else {
+        const origin = await this.routes.driverPosition(driver.id, driver.vehicleType);
+        if (!origin) return badRequest('We do not know where you are yet');
+
+        compatibility = await this.compatibility.evaluate({
+          driverId: driver.id,
+          vehicleType: driver.vehicleType,
+          origin,
+          currentOrders,
+          candidate: order as unknown as RoutableOrder,
+        });
+
+        if (!compatibility.compatible && !ALLOW_INCOMPATIBLE_RESERVATION) {
+          if (currentOrders.length >= MAX_RESERVED_ORDERS_PER_DRIVER) {
+            return badRequest('MAX_ORDER_CAPACITY_REACHED');
+          }
+          return badRequest(compatibility.reason);
+        }
       }
 
       const outcome = await this.claim(orderId, driver.id);
@@ -379,13 +407,14 @@ export class MarketplaceService {
     return this.routes.driverPosition(driver.id, driver.vehicleType);
   }
 
+  /** Open orders for this rider. A null origin means any distance. */
   private async openOrdersNear(
     driver: Driver,
-    origin: Point,
+    origin: Point | null,
     radiusKm: number,
     limit: number,
   ): Promise<Order[]> {
-    const box = boundingBox(origin.lat, origin.lng, radiusKm);
+    const box = origin ? boundingBox(origin.lat, origin.lng, radiusKm) : null;
     const now = new Date();
 
     const candidates = await this.prisma.order.findMany({
@@ -394,8 +423,12 @@ export class MarketplaceService {
         driverId: null,
         vehicleType: driver.vehicleType,
         userId: { not: driver.userId },
-        pickupLat: { gte: box.minLat, lte: box.maxLat },
-        pickupLng: { gte: box.minLng, lte: box.maxLng },
+        ...(box
+          ? {
+              pickupLat: { gte: box.minLat, lte: box.maxLat },
+              pickupLng: { gte: box.minLng, lte: box.maxLng },
+            }
+          : {}),
         driverActions: {
           none: {
             driverId: driver.id,
@@ -408,8 +441,11 @@ export class MarketplaceService {
       take: Math.max(limit * 4, 40),
     });
 
+    if (!origin) return candidates;
+    const { lat, lng } = origin;
+
     return candidates.filter(
-      (order) => haversineKm(origin.lat, origin.lng, order.pickupLat, order.pickupLng) <= radiusKm,
+      (order) => haversineKm(lat, lng, order.pickupLat, order.pickupLng) <= radiusKm,
     );
   }
 
@@ -448,6 +484,23 @@ const SKIPPED_ORDER_SELECT = {
   status: true,
   createdAt: true,
 } satisfies Prisma.OrderSelect;
+
+/**
+ * The fit shown on a card when the rider's position is unknown and distance is
+ * ignored. pickupDistanceKm stays a number because the driver app formats it.
+ */
+function unscoredFit(): CompatibilityResult {
+  return {
+    compatible: true,
+    additionalDistanceKm: 0,
+    additionalTimeMinutes: 0,
+    routeScore: 50,
+    match: 'FAIR',
+    pickupDistanceKm: 0,
+    existingDelayMinutes: 0,
+    reason: 'Turn on location to see how far this pickup is',
+  };
+}
 
 function rankCards(a: MarketplaceCard, b: MarketplaceCard): number {
   if (a.compatibility.compatible !== b.compatibility.compatible) {

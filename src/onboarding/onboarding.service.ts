@@ -18,15 +18,19 @@ import { StorageService } from '../storage/storage.service';
 import { UploadFile } from '../storage/storage.types';
 import { UpdateOnboardingDto } from './dto/onboarding.dto';
 
+// Everyone: who you are, then how you will use Aiko. Asking the account type
+// first lets the selfie/liveness check be required for riders only.
 const SHARED_STEPS: OnboardingStep[] = [
   OnboardingStep.PHONE,
   OnboardingStep.PROFILE,
-  OnboardingStep.PHOTO,
-  OnboardingStep.LIVENESS,
   OnboardingStep.USER_TYPE,
 ];
 
+// Riders only. Customers are offered the same selfie check but may skip it,
+// so it is not a step in their sequence.
 const RIDER_STEPS: OnboardingStep[] = [
+  OnboardingStep.PHOTO,
+  OnboardingStep.LIVENESS,
   OnboardingStep.RIDER_DOCS,
   OnboardingStep.AWAITING_APPROVAL,
 ];
@@ -95,10 +99,14 @@ export class OnboardingService {
 
     return (
       this.hasProfile(user) &&
-      Boolean(user.profilePhotoUrl) &&
-      Boolean(user.livenessPassedAt) &&
-      Boolean(user.accountType)
+      Boolean(user.accountType) &&
+      (user.accountType !== AccountType.RIDER || this.identityVerified(user))
     );
+  }
+
+  /** The live selfie: required to ride, optional to order. */
+  private identityVerified(user: User): boolean {
+    return Boolean(user.profilePhotoUrl) && Boolean(user.livenessPassedAt);
   }
 
   resolveStep(user: UserWithDriver): OnboardingStep {
@@ -106,12 +114,13 @@ export class OnboardingService {
 
     if (!user.onboardingCompletedAt) {
       if (!this.hasProfile(user)) return OnboardingStep.PROFILE;
-      if (!user.profilePhotoUrl) return OnboardingStep.PHOTO;
-      if (!user.livenessPassedAt) return OnboardingStep.LIVENESS;
       if (!user.accountType) return OnboardingStep.USER_TYPE;
     }
 
     if (user.accountType !== AccountType.RIDER) return OnboardingStep.DONE;
+
+    if (!user.profilePhotoUrl) return OnboardingStep.PHOTO;
+    if (!user.livenessPassedAt) return OnboardingStep.LIVENESS;
 
     if (!user.driver) return OnboardingStep.RIDER_DOCS;
 
@@ -281,6 +290,11 @@ export class OnboardingService {
       if (!user) return notFound('User not found');
       if (!this.sharedStepsDone(user)) {
         return badRequest('Finish setting up your account before switching');
+      }
+      if (accountType === AccountType.RIDER && !this.identityVerified(user)) {
+        return badRequest(
+          'Riders must pass the selfie check first. Go to Profile › Profile photo to take it.',
+        );
       }
 
       if (accountType === AccountType.PASSENGER && user.driver) {

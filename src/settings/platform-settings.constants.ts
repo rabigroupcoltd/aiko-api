@@ -53,6 +53,16 @@ export const PLATFORM_SETTINGS = {
     max: 120,
     format: 'number',
   },
+  DISPATCH_IGNORE_DISTANCE: {
+    label: 'Ignore distance in dispatch',
+    description:
+      "When on, every new order and ride request is pushed to every rider who is online with the right vehicle — whether or not their location is reaching the server — and the first to accept gets it. Riders can see and take orders without location turned on, and route detour limits are not applied (the per-rider order limit still is). When off, only riders within the search radius are offered work, and widening the radius over time applies again.",
+    // Database-only: managed from admin Settings, no env override.
+    default: 1,
+    min: 0,
+    max: 1,
+    format: 'toggle',
+  },
 } as const;
 
 export type PlatformSettingKey = keyof typeof PLATFORM_SETTINGS;

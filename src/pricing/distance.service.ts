@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import axios from 'axios';
 import { haversineKm, round2 } from '../common/geo.util';
+import { RoutingService } from '../routing/routing.service';
 import { PlatformSettingsService } from '../settings/platform-settings.service';
 
 export interface Point {
@@ -10,7 +11,7 @@ export interface Point {
 
 export interface RoadDistance {
   distanceKm: number;
-  source: 'google' | 'estimate';
+  source: 'google' | 'osrm' | 'estimate';
 }
 
 const CACHE_TTL_MS = 10 * 60_000;
@@ -22,7 +23,10 @@ export class DistanceService {
 
   private readonly cache = new Map<string, { value: RoadDistance; expiresAt: number }>();
 
-  constructor(private settings: PlatformSettingsService) {}
+  constructor(
+    private settings: PlatformSettingsService,
+    private routing: RoutingService,
+  ) {}
 
   get isConfigured(): boolean {
     return Boolean(process.env.GOOGLE_MAPS_API_KEY);
@@ -72,7 +76,17 @@ export class DistanceService {
     }
   }
 
-  private estimate(origin: Point, destination: Point): RoadDistance {
+  /**
+   * Without Google: the road distance from our own OSRM router, so the fare
+   * matches the route drawn on the map. Only with a self-hosted router
+   * (OSRM_URL) — a quote must not wait in the public demo server's queue.
+   */
+  private async estimate(origin: Point, destination: Point): Promise<RoadDistance> {
+    if (process.env.OSRM_URL) {
+      const route = await this.routing.route(origin, destination);
+      if (route.source === 'osrm') return { distanceKm: route.distanceKm, source: 'osrm' };
+    }
+
     const factor = this.settings.getNumber('ROAD_DISTANCE_FACTOR');
     const straightLineKm = haversineKm(origin.lat, origin.lng, destination.lat, destination.lng);
 

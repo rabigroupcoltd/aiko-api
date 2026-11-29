@@ -153,6 +153,21 @@ export class AddressesService {
         },
       });
 
+      // A real place picked from Google search becomes a shared landmark, so
+      // popular spots show up on everyone's map. Pins dropped on the map are
+      // sent without a placeId and stay private — their names are personal.
+      if (dto.placeId && dto.latitude != null && dto.longitude != null && dto.name) {
+        void this.cacheRemote([
+          {
+            placeId: dto.placeId,
+            name: dto.name,
+            address: dto.address,
+            latitude: dto.latitude,
+            longitude: dto.longitude,
+          },
+        ]);
+      }
+
       return ok(address);
     } catch (e) {
       return this.response.errorHandler(e);
