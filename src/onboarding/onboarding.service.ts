@@ -135,7 +135,7 @@ export class OnboardingService {
   }
 
   private hasProfile(user: User): boolean {
-    return Boolean(user.firstName && user.lastName && user.email && user.dob && user.phone);
+    return Boolean(user.firstName && user.lastName && user.email && user.phone);
   }
 
   /**
@@ -234,7 +234,6 @@ export class OnboardingService {
 
       if (dto.firstName !== undefined) data.firstName = dto.firstName;
       if (dto.lastName !== undefined) data.lastName = dto.lastName;
-      if (dto.dob !== undefined) data.dob = new Date(dto.dob);
       if (dto.phone !== undefined) data.phone = dto.phone;
       if (dto.profilePhotoUrl !== undefined) data.profilePhotoUrl = dto.profilePhotoUrl;
       if (dto.profilePhotoKey !== undefined) data.profilePhotoKey = dto.profilePhotoKey;

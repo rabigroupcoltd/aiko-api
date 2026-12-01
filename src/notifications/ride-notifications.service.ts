@@ -35,6 +35,7 @@ export class RideNotificationsService implements OnModuleInit {
     this.subscribe('order.no-driver-found', (payload) => this.onNoDriverFound(payload));
     this.subscribe('order.assignment-declined', (payload) => this.onAssignmentDeclined(payload));
     this.subscribe('driver.went-dark', (payload) => this.onDriverWentDark(payload));
+    this.subscribe('driver.shift-ended', (payload) => this.onShiftEnded(payload));
 
     this.subscribe('order.reserved', (payload) =>
       this.clearOfferCards(payload?.order?.id, payload?.driverId),
@@ -242,6 +243,22 @@ export class RideNotificationsService implements OnModuleInit {
         },
       },
     );
+  }
+
+  private async onShiftEnded(payload: { driverId: string; message: string }) {
+    if (!payload?.driverId) return;
+
+    await this.push.sendToDrivers([payload.driverId], {
+      type: PUSH_TYPES.SHIFT_ENDED,
+      title: "You're offline",
+      body: payload.message,
+      collapseKey: `shift:${payload.driverId}`,
+      ttlSeconds: TRIP_TTL_SECONDS,
+      data: {
+        dedupeKey: `shift-ended:${payload.driverId}:${new Date().toISOString().slice(0, 10)}`,
+        driverId: payload.driverId,
+      },
+    });
   }
 
   private async onNoDriverFound(order: any) {

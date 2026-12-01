@@ -7,7 +7,6 @@ export const PUBLIC_USER_SELECT = {
   firstName: true,
   lastName: true,
   phone: true,
-  dob: true,
   photoUrl: true,
   profilePhotoUrl: true,
   roles: true,

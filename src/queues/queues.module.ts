@@ -6,6 +6,7 @@ import {
   QUEUE_ORDER_DISPATCH,
   QUEUE_RIDE_MATCHING,
   QUEUE_RIDE_TIMEOUT,
+  QUEUE_WORK_HOURS,
 } from './queues.constants';
 import { QueuesService } from './queues.service';
 
@@ -27,6 +28,7 @@ import { QueuesService } from './queues.service';
       { name: QUEUE_RIDE_TIMEOUT },
       { name: QUEUE_ORDER_DISPATCH },
       { name: QUEUE_DRIVER_WATCHDOG },
+      { name: QUEUE_WORK_HOURS },
     ),
   ],
   providers: [QueuesService],

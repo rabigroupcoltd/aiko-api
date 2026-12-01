@@ -188,6 +188,17 @@ export class RideGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
         info(INFO_CODES.KYC_UPDATED, 'Your documents were reviewed', { driver: payload }),
       );
     });
+
+    this.events.on<any>('driver.shift-ended').subscribe(({ payload }) => {
+      if (!payload?.userId) return;
+      this.toUser(
+        payload.userId,
+        info(INFO_CODES.SHIFT_ENDED, payload.message, {
+          driverId: payload.driverId,
+          message: payload.message,
+        }),
+      );
+    });
   }
 
   /**

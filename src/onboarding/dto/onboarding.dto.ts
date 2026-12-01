@@ -1,9 +1,8 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiHideProperty, ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsBoolean,
   IsEmail,
   IsEnum,
-  IsISO8601,
   IsOptional,
   IsString,
   IsUrl,
@@ -69,10 +68,13 @@ export class UpdateOnboardingDto {
   @IsEmail()
   email?: string;
 
-  @ApiPropertyOptional({ example: '1998-04-12', description: 'ISO date. The app enforces 18+.' })
+  /**
+   * Date of birth is no longer collected or stored. Older app builds still send it,
+   * and `forbidNonWhitelisted` would reject them, so it is accepted and ignored.
+   */
+  @ApiHideProperty()
   @IsOptional()
-  @IsISO8601()
-  dob?: string;
+  dob?: unknown;
 
   @ApiPropertyOptional({
     example: '+2348012345678',

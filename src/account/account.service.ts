@@ -217,7 +217,6 @@ export class AccountService {
           lastName: null,
           email: null,
           phone: null,
-          dob: null,
           photoUrl: null,
           profilePhotoUrl: null,
           profilePhotoKey: null,

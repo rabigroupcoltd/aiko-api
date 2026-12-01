@@ -72,7 +72,7 @@ export const DELETE_ACCOUNT_PAGE = `<!doctype html>
     <section class="card">
       <h2>What gets deleted</h2>
       <ul>
-        <li>Your name, email address, phone number and date of birth</li>
+        <li>Your name, email address and phone number</li>
         <li>Your profile photo and, for riders, your licence, ID and vehicle photos</li>
         <li>Saved addresses, device notification tokens and your sign-in link</li>
         <li>For riders: your location history and vehicle details</li>

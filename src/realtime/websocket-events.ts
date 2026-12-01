@@ -185,6 +185,14 @@ export const TRIP_NOTIFICATIONS: NotificationDoc[] = [
     payload: '`{ driver }`',
     action: 'Refresh onboarding state.',
   },
+  {
+    code: INFO_CODES.SHIFT_ENDED,
+    summary:
+      'Work hours are over and the server switched this rider offline. Riders still delivering are switched off once their last order is done.',
+    audience: '`user:<driverUserId>`',
+    payload: '`{ driverId, message }`',
+    action: 'Refresh the driver state and show `message`.',
+  },
 ];
 
 export const ADMIN_NOTIFICATIONS: NotificationDoc[] = [

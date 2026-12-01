@@ -25,6 +25,7 @@ export type RideEventName =
   | 'driver.location'
   | 'driver.kyc-updated'
   | 'driver.went-dark'
+  | 'driver.shift-ended'
   | 'driver.kyc-submitted'
   | 'user.registered'
   | 'admin.alert';

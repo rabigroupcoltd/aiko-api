@@ -145,7 +145,6 @@ model User {
   firstName String?
   lastName  String?
   phone String?
-  dob   DateTime?
   photoUrl String?
 
   roles UserRole[]

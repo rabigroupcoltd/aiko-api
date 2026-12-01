@@ -145,7 +145,7 @@ export class OnboardingController {
       'One endpoint for every onboarding screen — send only the fields that screen captured. The response carries the recomputed state, so the client can navigate straight to `resumeStep` without deciding for itself. Reaching DONE stamps `completedAt` once.',
   })
   @ApiOkEnvelope(ONBOARDING_STATE_DONE_EXAMPLE, { message: 'Onboarding updated' })
-  @ApiValidationError('dob must be a valid ISO 8601 date string')
+  @ApiValidationError('phone must be a valid phone number')
   @ApiUnauthorized()
   @ApiNotFound('User not found')
   @ApiConflict('A record with this email already exists')

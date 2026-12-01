@@ -77,6 +77,62 @@ export class DriversService {
     return null;
   }
 
+  /**
+   * Work hours are over: switch off every rider still on shift. A rider in the
+   * middle of a delivery is left on until they have nothing left to deliver, so
+   * their location keeps reaching the customer; a later pass switches them off.
+   */
+  async endShiftsOutsideWorkHours(): Promise<{ ended: number; stillDelivering: number }> {
+    const hours = this.settings.workHours();
+    if (hours.open) return { ended: 0, stillDelivering: 0 };
+
+    const onShift = await this.prisma.driver.findMany({
+      where: { isAvailable: true },
+      select: {
+        id: true,
+        userId: true,
+        vehicleType: true,
+        _count: {
+          select: {
+            orders: {
+              where: { status: { in: [...DRIVER_ACTIVE_STATUSES, ...LEGACY_ACTIVE_STATUSES] } },
+            },
+          },
+        },
+      },
+    });
+
+    const toEnd = onShift.filter((driver) => driver._count.orders === 0);
+    const stillDelivering = onShift.length - toEnd.length;
+    if (toEnd.length === 0) return { ended: 0, stillDelivering };
+
+    const ids = toEnd.map((driver) => driver.id);
+    await this.prisma.driver.updateMany({
+      where: { id: { in: ids }, isAvailable: true },
+      data: { isAvailable: false },
+    });
+    await Promise.all(
+      toEnd.map((driver) =>
+        this.redis.setUnavailable(driver.id, driver.vehicleType).catch(() => undefined),
+      ),
+    );
+
+    const message = `Work hours ended at ${formatMinuteOfDay12h(hours.endMinute)}, so you've been taken offline. You can go online again from ${formatMinuteOfDay12h(hours.startMinute)}.`;
+    for (const driver of toEnd) {
+      this.events.emit('driver.unavailable', { driverId: driver.id });
+      this.events.emit('driver.shift-ended', { driverId: driver.id, userId: driver.userId, message });
+    }
+
+    await this.audit.record({
+      action: 'driver.shift-ended',
+      entity: AuditEntity.SYSTEM,
+      summary: `Work hours ended at ${hours.end}: took ${toEnd.length} rider(s) offline`,
+      metadata: { driverIds: ids, end: hours.end, stillDelivering },
+    });
+
+    return { ended: toEnd.length, stillDelivering };
+  }
+
   /** Tells admins there are documents waiting for review. */
   private emitKycSubmitted(
     driver: Pick<Driver, 'id' | 'userId' | 'vehicleType' | 'vehiclePlate'> & {
