@@ -285,7 +285,20 @@ export class RideGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
     if (!order) return;
     if (order.status === OrderStatus.CANCELLED) return;
 
+    this.joinTripRoom(order);
     this.toTrip(order, info(INFO_CODES.ORDER_STATUS, `Order ${order.status}`, { order }));
+  }
+
+  /**
+   * Chat and read receipts go only to the trip room, which a socket otherwise
+   * joins at connect time for trips that were already active. Without this, a
+   * trip created or accepted after the app connected (the usual case) never
+   * delivers MESSAGE / MESSAGE_READ live.
+   */
+  private joinTripRoom(order: any) {
+    const room = rideRoom(order.id);
+    if (order.userId) this.server.in(userRoom(order.userId)).socketsJoin(room);
+    if (order.driverId) this.server.in(driverRoom(order.driverId)).socketsJoin(room);
   }
 
   private toTrip(order: any, envelope: InfoEnvelope) {

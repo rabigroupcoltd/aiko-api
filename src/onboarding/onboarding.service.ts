@@ -180,8 +180,11 @@ export class OnboardingService {
       requirements: {
         phone: shortCircuit || Boolean(user.phone),
         profile: shortCircuit || this.hasProfile(user),
-        photo: shortCircuit || Boolean(user.profilePhotoUrl),
-        liveness: shortCircuit || Boolean(user.livenessPassedAt),
+        // Not short-circuited by a finished onboarding: the selfie is optional
+        // for customers, so a completed account may still not have one. The
+        // app shows "Identity verified" and gates becoming a rider on these.
+        photo: this.isStaff(user) || Boolean(user.profilePhotoUrl),
+        liveness: this.isStaff(user) || Boolean(user.livenessPassedAt),
         accountType: shortCircuit || Boolean(user.accountType),
         vehicleDetails: !isRider || Boolean(user.driver),
         adminApproval: !isRider || status === 'APPROVED',
