@@ -18,7 +18,12 @@ import { AuditService } from '../audit/audit.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { driverDebtStatus } from '../drivers/driver-debt.util';
 import { PlatformSettingsService } from '../settings/platform-settings.service';
-import { BlockUserDto, CreateStaffDto, UserDirectoryQueryDto } from './dto/user.dto';
+import {
+  BlockUserDto,
+  CreateStaffDto,
+  DirectoryStatusFilter,
+  UserDirectoryQueryDto,
+} from './dto/user.dto';
 
 const STAFF_WHERE: Prisma.UserWhereInput = {
   OR: [{ roles: { has: UserRole.ADMIN } }, { roles: { has: UserRole.SUPPORT } }],
@@ -60,6 +65,28 @@ const DIRECTORY_DRIVER_SELECT = {
   createdAt: true,
 } satisfies Prisma.DriverSelect;
 
+/**
+ * Matches name (full, first or last), email, phone or plate. Phones are stored
+ * as +234…, so a local "0803…" search also tries "234803…".
+ */
+function directorySearch(term: string): Prisma.UserWhereInput {
+  const or: Prisma.UserWhereInput[] = [
+    { name: { contains: term, mode: 'insensitive' } },
+    { firstName: { contains: term, mode: 'insensitive' } },
+    { lastName: { contains: term, mode: 'insensitive' } },
+    { email: { contains: term, mode: 'insensitive' } },
+    { driver: { vehiclePlate: { contains: term, mode: 'insensitive' } } },
+  ];
+
+  const digits = term.replace(/[\s()+-]/g, '');
+  if (/^\d{3,}$/.test(digits)) {
+    or.push({ phone: { contains: digits } });
+    if (digits.startsWith('0')) or.push({ phone: { contains: `234${digits.slice(1)}` } });
+  }
+
+  return { OR: or };
+}
+
 function driverApproval(
   accountType: AccountType | null,
   driver: { kycStatus: KycStatus } | null,
@@ -96,16 +123,7 @@ export class UsersService {
       const and = where.AND as Prisma.UserWhereInput[];
 
       const term = query.search?.trim();
-      if (term) {
-        and.push({
-          OR: [
-            { name: { contains: term, mode: 'insensitive' } },
-            { email: { contains: term, mode: 'insensitive' } },
-            { phone: { contains: term } },
-            { driver: { vehiclePlate: { contains: term, mode: 'insensitive' } } },
-          ],
-        });
-      }
+      if (term) and.push(directorySearch(term));
 
       if (type === 'DRIVER' && query.approval) {
         and.push(
@@ -115,7 +133,17 @@ export class UsersService {
         );
       }
 
-      const [users, passengers, drivers, staff, pendingDrivers, notSubmitted] = await Promise.all([
+      const platformLimit = this.settings.getNumber('DRIVER_DEBT_LIMIT');
+
+      if (query.status) {
+        const filter = this.statusFilter(query.status, type, platformLimit);
+        if (filter) and.push(filter);
+      }
+
+      const limit = query.limit ?? 25;
+      const page = query.page ?? 1;
+
+      const [users, totalItems, passengers, drivers, staff, pendingDrivers, notSubmitted] = await Promise.all([
         this.prisma.user.findMany({
           where,
           select: {
@@ -123,9 +151,11 @@ export class UsersService {
             driver: { select: DIRECTORY_DRIVER_SELECT },
             _count: { select: { orders: true } },
           },
-          orderBy: { updatedAt: 'desc' },
-          take: 500,
+          orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
+          skip: (page - 1) * limit,
+          take: limit,
         }),
+        this.prisma.user.count({ where }),
         this.prisma.user.count({ where: DIRECTORY_WHERE.PASSENGER }),
         this.prisma.user.count({ where: DIRECTORY_WHERE.DRIVER }),
         this.prisma.user.count({ where: DIRECTORY_WHERE.STAFF }),
@@ -135,10 +165,11 @@ export class UsersService {
         this.prisma.user.count({ where: { AND: [DIRECTORY_WHERE.DRIVER, { driver: null }] } }),
       ]);
 
-      const platformLimit = this.settings.getNumber('DRIVER_DEBT_LIMIT');
-
       return ok({
         counts: { passengers, drivers, staff, pendingDrivers, notSubmitted },
+        totalItems,
+        totalPages: Math.max(1, Math.ceil(totalItems / limit)),
+        currentPage: page,
         result: users.map(({ _count, driver, ...user }) => ({
           ...user,
           passengerTrips: _count.orders,
@@ -148,6 +179,43 @@ export class UsersService {
       });
     } catch (e) {
       return this.response.errorHandler(e);
+    }
+  }
+
+  /** Prisma filter for the directory's status dropdown. Driver-only filters are ignored on other tabs. */
+  private statusFilter(
+    status: DirectoryStatusFilter,
+    type: 'PASSENGER' | 'DRIVER' | 'STAFF',
+    platformLimit: number,
+  ): Prisma.UserWhereInput | null {
+    switch (status) {
+      case 'ACTIVE':
+        return { isBlocked: false };
+      case 'BLOCKED':
+        return { isBlocked: true };
+    }
+
+    if (type !== 'DRIVER') return null;
+
+    switch (status) {
+      case 'ONLINE':
+        return { driver: { isAvailable: true } };
+      case 'OFFLINE':
+        return { OR: [{ driver: null }, { driver: { isAvailable: false } }] };
+      case 'DEBT_LOCKED': {
+        // Same rule as driverDebtStatus: the rider's own limit wins, else the
+        // platform limit; a limit of 0 or less means no limit.
+        const ownLimitReached: Prisma.DriverWhereInput = {
+          debtLimit: { gt: 0 },
+          currentDebt: { gte: this.prisma.driver.fields.debtLimit },
+        };
+        return {
+          driver:
+            platformLimit > 0
+              ? { OR: [ownLimitReached, { debtLimit: null, currentDebt: { gte: platformLimit } }] }
+              : ownLimitReached,
+        };
+      }
     }
   }
 

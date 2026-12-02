@@ -1,9 +1,13 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Type } from 'class-transformer';
 import {
   IsBoolean,
   IsEmail,
   IsEnum,
+  IsInt,
   IsOptional,
+  Max,
+  Min,
   IsString,
   Matches,
   MaxLength,
@@ -65,6 +69,9 @@ export class CreateStaffDto {
 
 export const DIRECTORY_TYPES = ['PASSENGER', 'DRIVER', 'STAFF'] as const;
 export const DRIVER_APPROVAL_FILTERS = ['NOT_SUBMITTED', 'PENDING', 'APPROVED', 'REJECTED'] as const;
+/** ONLINE, OFFLINE and DEBT_LOCKED only make sense on the DRIVER tab. */
+export const DIRECTORY_STATUS_FILTERS = ['ACTIVE', 'BLOCKED', 'ONLINE', 'OFFLINE', 'DEBT_LOCKED'] as const;
+export type DirectoryStatusFilter = (typeof DIRECTORY_STATUS_FILTERS)[number];
 
 export class UserDirectoryQueryDto {
   @ApiPropertyOptional({
@@ -90,4 +97,28 @@ export class UserDirectoryQueryDto {
   @IsOptional()
   @IsEnum(DRIVER_APPROVAL_FILTERS)
   approval?: (typeof DRIVER_APPROVAL_FILTERS)[number];
+
+  @ApiPropertyOptional({
+    enum: DIRECTORY_STATUS_FILTERS,
+    description:
+      'ACTIVE: not blocked. BLOCKED: blocked accounts. DRIVER tab only: ONLINE (switched on for work), OFFLINE, DEBT_LOCKED (owed commission has reached their limit).',
+  })
+  @IsOptional()
+  @IsEnum(DIRECTORY_STATUS_FILTERS)
+  status?: DirectoryStatusFilter;
+
+  @ApiPropertyOptional({ example: 1, minimum: 1, default: 1 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  page?: number;
+
+  @ApiPropertyOptional({ example: 25, minimum: 1, maximum: 100, default: 25 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  limit?: number;
 }
