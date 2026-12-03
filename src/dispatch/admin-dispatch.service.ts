@@ -153,7 +153,7 @@ export class AdminDispatchService {
       if (!order) return notFound('Order not found');
 
       const drivers = await this.prisma.driver.findMany({
-        where: { kycStatus: KycStatus.APPROVED, vehicleType: order.vehicleType },
+        where: { kycStatus: KycStatus.APPROVED, vehicleType: order.vehicleType, user: { deletedAt: null } },
         include: {
           user: { select: { id: true, name: true, phone: true, profilePhotoUrl: true } },
           location: true,

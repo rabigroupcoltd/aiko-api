@@ -24,6 +24,10 @@ function daysAgo(days: number): Date {
   return from;
 }
 
+/** Accounts that still exist — deleted (anonymised) users are kept for records but never counted. */
+const LIVE_USER = { deletedAt: null };
+const LIVE_DRIVER = { user: { deletedAt: null } };
+
 @Injectable()
 export class AdminService {
   constructor(
@@ -37,6 +41,7 @@ export class AdminService {
     try {
       const drivers = await this.prisma.driver.findMany({
         where: {
+          ...LIVE_DRIVER,
           kycStatus: KycStatus.APPROVED,
           ...(includeOffline ? {} : { isAvailable: true }),
         },
@@ -124,7 +129,7 @@ export class AdminService {
           offline: includeOffline
             ? count('OFFLINE')
             : await this.prisma.driver.count({
-                where: { kycStatus: KycStatus.APPROVED, isAvailable: false },
+                where: { ...LIVE_DRIVER, kycStatus: KycStatus.APPROVED, isAvailable: false },
               }),
           available: count('AVAILABLE'),
           busy: count('BUSY'),
@@ -177,13 +182,13 @@ export class AdminService {
         this.prisma.order.aggregate({ where: { ...paid, createdAt: { gte: weekAgo } }, _sum: { fare: true } }),
         this.prisma.order.aggregate({ where: paid, _sum: { fare: true } }),
 
-        this.prisma.driver.count(),
-        this.prisma.driver.count({ where: { kycStatus: KycStatus.APPROVED } }),
-        this.prisma.driver.count({ where: { kycStatus: KycStatus.PENDING } }),
-        this.prisma.driver.count({ where: { isBlocked: true } }),
+        this.prisma.driver.count({ where: LIVE_DRIVER }),
+        this.prisma.driver.count({ where: { ...LIVE_DRIVER, kycStatus: KycStatus.APPROVED } }),
+        this.prisma.driver.count({ where: { ...LIVE_DRIVER, kycStatus: KycStatus.PENDING } }),
+        this.prisma.driver.count({ where: { ...LIVE_DRIVER, isBlocked: true } }),
 
-        this.prisma.user.count(),
-        this.prisma.user.count({ where: { createdAt: { gte: weekAgo } } }),
+        this.prisma.user.count({ where: LIVE_USER }),
+        this.prisma.user.count({ where: { ...LIVE_USER, createdAt: { gte: weekAgo } } }),
 
         this.prisma.supportTicket.count({ where: { status: SupportStatus.OPEN } }),
         this.prisma.supportTicket.count({ where: { status: SupportStatus.PENDING } }),

@@ -30,9 +30,9 @@ export class AnalyticsService {
         outstandingDebt,
         platformEarnings,
       ] = await Promise.all([
-        this.prisma.user.count(),
-        this.prisma.driver.count(),
-        this.prisma.driver.count({ where: { isAvailable: true, kycStatus: 'APPROVED' } }),
+        this.prisma.user.count({ where: { deletedAt: null } }),
+        this.prisma.driver.count({ where: { user: { deletedAt: null } } }),
+        this.prisma.driver.count({ where: { user: { deletedAt: null }, isAvailable: true, kycStatus: 'APPROVED' } }),
         this.prisma.order.count(),
         this.prisma.order.count({ where: { status: { in: EARNING_STATUSES } } }),
         this.prisma.order.count({ where: { status: 'CANCELLED' } }),

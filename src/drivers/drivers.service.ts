@@ -253,7 +253,7 @@ export class DriversService {
 
   async findAll(query: ListDriversQueryDto = {}): Promise<ServiceResult> {
     try {
-      const where: Prisma.DriverWhereInput = {};
+      const where: Prisma.DriverWhereInput = { user: { deletedAt: null } };
       if (query.vehicleType) where.vehicleType = query.vehicleType as VehicleType;
       if (query.kycStatus) where.kycStatus = query.kycStatus as KycStatus;
       if (query.isAvailable !== undefined) where.isAvailable = query.isAvailable;
@@ -277,7 +277,7 @@ export class DriversService {
   async incompleteApplications(): Promise<ServiceResult> {
     try {
       const users = await this.prisma.user.findMany({
-        where: { accountType: AccountType.RIDER, driver: null },
+        where: { accountType: AccountType.RIDER, driver: null, deletedAt: null },
         select: {
           id: true,
           name: true,

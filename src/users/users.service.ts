@@ -107,6 +107,7 @@ export class UsersService {
   async findAll(): Promise<ServiceResult> {
     try {
       const users = await this.prisma.user.findMany({
+        where: { deletedAt: null },
         select: PUBLIC_USER_SELECT,
         orderBy: { createdAt: 'desc' },
       });
