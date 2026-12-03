@@ -7,6 +7,7 @@ import { Roles } from '../common/roles.decorator';
 import { RolesGuard } from '../common/roles.guard';
 import { AccountService } from './account.service';
 import {
+  AdminDeleteUserDto,
   DeletionRequestDto,
   ListDeletionRequestsDto,
   ProcessDeletionDto,
@@ -33,6 +34,29 @@ export class AccountController {
     try {
       return this.response.handle(await this.account.deleteOwnAccount(user), {
         message: 'Your account has been deleted',
+      });
+    } catch (e) {
+      return this.response.exception(e);
+    }
+  }
+
+  @Delete('users/:id')
+  @UseGuards(AuthGuard('jwt'), RolesGuard)
+  @Roles('ADMIN')
+  @ApiBearerAuth('bearer')
+  @ApiOperation({
+    summary: 'Delete a user’s account (admin)',
+    description:
+      'Admin only. Same erasure as a user deleting their own account: personal data, photos, documents and sign-in are removed at once, trips and payments are kept anonymised, and the user is signed out. Refused for staff accounts and while the user has an order in progress. The reason is kept in the audit log.',
+  })
+  async deleteUser(
+    @Param('id') id: string,
+    @Body() dto: AdminDeleteUserDto,
+    @CurrentUser() actor: JwtUser,
+  ) {
+    try {
+      return this.response.handle(await this.account.deleteUserAsAdmin(id, actor, dto.reason), {
+        message: 'Account deleted',
       });
     } catch (e) {
       return this.response.exception(e);

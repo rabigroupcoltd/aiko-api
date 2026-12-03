@@ -22,6 +22,19 @@ export class ProcessDeletionDto {
   userId?: string;
 }
 
+export class AdminDeleteUserDto {
+  @ApiProperty({
+    example: 'Requested by the user over the phone',
+    minLength: 3,
+    maxLength: 500,
+    description: 'Why the account is being deleted. Kept in the audit log.',
+  })
+  @IsString()
+  @MinLength(3)
+  @MaxLength(500)
+  reason: string;
+}
+
 export class RejectDeletionDto {
   @ApiPropertyOptional({ example: 'Could not verify the account owner', maxLength: 500 })
   @IsOptional()

@@ -54,6 +54,26 @@ export class AccountService {
     }
   }
 
+  /** An admin deletes an account directly, from the user's page in the dashboard. */
+  async deleteUserAsAdmin(userId: string, actor: JwtUser, reason: string): Promise<ServiceResult> {
+    try {
+      if (userId === actor.sub) return forbidden('You cannot delete your own account here');
+
+      const why = reason.trim();
+      const result = await this.erase(userId, actor, `Deleted by an admin: ${why}`, 'admin');
+      if (result.error) return result;
+
+      // Anything they asked for through the website is now done too.
+      await this.prisma.accountDeletionRequest.updateMany({
+        where: { userId, status: DeletionRequestStatus.PENDING },
+        data: { status: DeletionRequestStatus.COMPLETED, processedAt: new Date(), note: `Deleted by an admin: ${why}` },
+      });
+      return ok({ deleted: true });
+    } catch (e) {
+      return this.response.errorHandler(e);
+    }
+  }
+
   async requestDeletion(contact: string, reason?: string): Promise<ServiceResult> {
     try {
       const value = contact.trim();
@@ -162,7 +182,12 @@ export class AccountService {
     });
   }
 
-  private async erase(userId: string, actor: JwtUser, summary: string): Promise<ServiceResult> {
+  private async erase(
+    userId: string,
+    actor: JwtUser,
+    summary: string,
+    by: 'self' | 'admin' = 'self',
+  ): Promise<ServiceResult> {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       include: { driver: { include: { vehiclePhotos: true } } },
@@ -179,8 +204,13 @@ export class AccountService {
     const openAsDriver = user.driver
       ? await this.prisma.order.count({ where: { driverId: user.driver.id, status: { in: OPEN_ORDER_STATUSES } } })
       : 0;
-    if (openAsPassenger + openAsDriver > 0) {
-      return badRequest('Finish or cancel your orders in progress before deleting the account');
+    const open = openAsPassenger + openAsDriver;
+    if (open > 0) {
+      return badRequest(
+        by === 'admin'
+          ? `This user has ${open} order${open === 1 ? '' : 's'} in progress. Cancel or finish ${open === 1 ? 'it' : 'them'} first.`
+          : 'Finish or cancel your orders in progress before deleting the account',
+      );
     }
 
     const files: { key: string; provider: any }[] = [];
