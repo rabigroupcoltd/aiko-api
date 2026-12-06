@@ -3,6 +3,7 @@ import { Order, VehicleType } from '@prisma/client';
 import { PricingService } from '../pricing/pricing.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../redis/redis.service';
+import { DROPOFFS_INCLUDE } from '../orders/dropoffs.util';
 import { DEFAULT_AVG_SPEED_KPH, DRIVER_ACTIVE_STATUSES } from './dispatch.constants';
 import {
   Point,
@@ -35,6 +36,7 @@ export class RouteOptimizerService {
   async activeOrders(driverId: string): Promise<Order[]> {
     return this.prisma.order.findMany({
       where: { driverId, status: { in: DRIVER_ACTIVE_STATUSES } },
+      include: { dropoffs: DROPOFFS_INCLUDE },
       orderBy: { reservedAt: 'asc' },
     });
   }

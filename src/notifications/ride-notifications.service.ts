@@ -35,6 +35,7 @@ export class RideNotificationsService implements OnModuleInit {
     this.subscribe('order.no-driver-found', (payload) => this.onNoDriverFound(payload));
     this.subscribe('order.assignment-declined', (payload) => this.onAssignmentDeclined(payload));
     this.subscribe('order.reassigned', (payload) => this.onReassigned(payload));
+    this.subscribe('order.dropoff-delivered', (payload) => this.onDropoffDelivered(payload));
     this.subscribe('driver.went-dark', (payload) => this.onDriverWentDark(payload));
     this.subscribe('driver.shift-ended', (payload) => this.onShiftEnded(payload));
 
@@ -192,11 +193,39 @@ export class RideNotificationsService implements OnModuleInit {
     });
   }
 
+  /** Multi-drop: one stop done, more to go. */
+  private async onDropoffDelivered(payload: {
+    order: any;
+    dropoff: { id: string; location: string };
+    delivered: number;
+    total: number;
+  }) {
+    const { order, dropoff, delivered, total } = payload ?? ({} as any);
+    if (!order?.userId || !dropoff) return;
+
+    await this.push.sendToUsers([order.userId], {
+      type: PUSH_TYPES.TRIP_STATUS,
+      title: `Drop-off ${delivered} of ${total} delivered`,
+      body: `Delivered at ${dropoff.location}. Your rider is heading to the next stop.`,
+      collapseKey: `order:${order.id}`,
+      ttlSeconds: TRIP_TTL_SECONDS,
+      data: {
+        dedupeKey: `dropoff-delivered:${dropoff.id}`,
+        orderId: order.id,
+        status: order.status,
+      },
+    });
+  }
+
   private async onOrderDelivered(order: any) {
+    const stops: number = order.dropoffs?.length ?? 0;
     await this.push.sendToUsers([order.userId], {
       type: PUSH_TYPES.ORDER_DELIVERED,
       title: 'Delivered ✅',
-      body: `Your order reached ${order.dropoffLocation}.`,
+      body:
+        stops > 1
+          ? `All ${stops} drop-offs delivered: ${order.dropoffLocation}.`
+          : `Your order reached ${order.dropoffLocation}.`,
       collapseKey: `order:${order.id}`,
       ttlSeconds: TRIP_TTL_SECONDS,
       data: { dedupeKey: `order-delivered:${order.id}`, orderId: order.id },

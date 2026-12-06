@@ -1,6 +1,9 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
   IsBoolean,
   IsEnum,
   IsLatitude,
@@ -10,6 +13,7 @@ import {
   IsString,
   Max,
   Min,
+  ValidateNested,
 } from 'class-validator';
 import { SUPPORTED_VEHICLE_TYPE_NAMES } from '../../common/vehicle-types';
 
@@ -142,6 +146,18 @@ export class UpdatePricingRuleDto {
   isActive?: boolean;
 }
 
+export class StopPointDto {
+  @ApiProperty({ example: 9.6139 })
+  @Type(() => Number)
+  @IsLatitude()
+  lat: number;
+
+  @ApiProperty({ example: 6.5569 })
+  @Type(() => Number)
+  @IsLongitude()
+  lng: number;
+}
+
 export class FareEstimateDto {
   @ApiProperty({ enum: VEHICLE_TYPES, example: 'TRICYCLE' })
   @IsEnum(VEHICLE_TYPES)
@@ -166,6 +182,19 @@ export class FareEstimateDto {
   @Type(() => Number)
   @IsLongitude()
   dropoffLng: number;
+
+  @ApiPropertyOptional({
+    type: () => [StopPointDto],
+    description:
+      'Multi-drop only: every drop-off in delivery order (2 to 3). The fare is for the road distance pickup → 1st → 2nd → 3rd; dropoffLat/Lng should equal the last one.',
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(2)
+  @ArrayMaxSize(3)
+  @ValidateNested({ each: true })
+  @Type(() => StopPointDto)
+  dropoffs?: StopPointDto[];
 }
 
 export class VehicleTypeParamDto {

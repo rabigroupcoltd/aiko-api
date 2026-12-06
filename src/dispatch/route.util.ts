@@ -1,5 +1,6 @@
 import { OrderStatus } from '@prisma/client';
 import { estimateRoadDistanceKm, round2 } from '../common/geo.util';
+import type { DropoffLike } from '../orders/dropoffs.util';
 import { IN_HAND_STATUSES } from './dispatch.constants';
 
 export type StopKind = 'PICKUP' | 'DROPOFF';
@@ -17,6 +18,12 @@ export interface RouteStop extends Point {
   address: string;
   phone?: string | null;
   status?: OrderStatus;
+  /** Multi-drop orders: which drop-off this stop is (the rider marks each one delivered). */
+  dropoffId?: string | null;
+  /** Multi-drop orders: the drop-off's number in the customer's list (1-based). */
+  dropoffNumber?: number | null;
+  /** Multi-drop orders: how many drop-offs the order has in all. */
+  dropoffCount?: number | null;
 }
 
 export interface PlannedStop extends RouteStop {
@@ -46,21 +53,48 @@ export interface RoutableOrder {
   dropoffLng: number;
   dropoffLocation: string;
   dropoffPhone?: string | null;
+  /** Loaded on multi-drop orders: each still-undelivered one becomes a stop. */
+  dropoffs?: DropoffLike[] | null;
+}
+
+function dropoffStops(order: RoutableOrder): RouteStop[] {
+  const list = order.dropoffs ?? [];
+  if (list.length > 1) {
+    return list
+      .filter((d) => d.status !== 'DELIVERED')
+      .map((d) => ({
+        orderId: order.id,
+        code: order.code ?? null,
+        kind: 'DROPOFF' as const,
+        lat: d.lat,
+        lng: d.lng,
+        address: d.location,
+        phone: d.phone ?? null,
+        status: order.status,
+        dropoffId: d.id,
+        dropoffNumber: d.sequence,
+        dropoffCount: list.length,
+      }));
+  }
+
+  return [
+    {
+      orderId: order.id,
+      code: order.code ?? null,
+      kind: 'DROPOFF',
+      lat: order.dropoffLat,
+      lng: order.dropoffLng,
+      address: order.dropoffLocation,
+      phone: order.dropoffPhone ?? null,
+      status: order.status,
+    },
+  ];
 }
 
 export function stopsFor(order: RoutableOrder): RouteStop[] {
-  const dropoff: RouteStop = {
-    orderId: order.id,
-    code: order.code ?? null,
-    kind: 'DROPOFF',
-    lat: order.dropoffLat,
-    lng: order.dropoffLng,
-    address: order.dropoffLocation,
-    phone: order.dropoffPhone ?? null,
-    status: order.status,
-  };
+  const dropoffs = dropoffStops(order);
 
-  if (IN_HAND_STATUSES.includes(order.status)) return [dropoff];
+  if (IN_HAND_STATUSES.includes(order.status)) return dropoffs;
 
   return [
     {
@@ -73,7 +107,7 @@ export function stopsFor(order: RoutableOrder): RouteStop[] {
       phone: order.pickupPhone ?? null,
       status: order.status,
     },
-    dropoff,
+    ...dropoffs,
   ];
 }
 

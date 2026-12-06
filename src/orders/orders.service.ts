@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import {
   Driver,
+  DropoffStatus,
   KycStatus,
   Order,
   OrderStatus,
@@ -17,6 +18,7 @@ import {
   ServiceResult,
   badRequest,
   conflict,
+  ERR,
   forbidden,
   notFound,
   ok,
@@ -25,6 +27,7 @@ import { DispatchService } from '../dispatch/dispatch.service';
 import {
   DRIVER_ACTIVE_STATUSES,
   INITIAL_DRIVER_RADIUS_KM,
+  IN_HAND_STATUSES,
   LEGACY_ACTIVE_STATUSES,
   MAX_RESERVED_ORDERS_PER_DRIVER,
 } from '../dispatch/dispatch.constants';
@@ -35,7 +38,11 @@ import { FareQuote, PricingService } from '../pricing/pricing.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../redis/redis.service';
 import { CreateOrderDto, ListOrdersQueryDto, RateOrderDto, SendMessageDto } from './dto/order.dto';
+import { DROPOFFS_INCLUDE, dropoffSummary } from './dropoffs.util';
 import { withOrderCode } from './order-code';
+
+/** Thrown inside the settle transaction when another request already finished the order. */
+class AlreadySettledError extends Error {}
 
 const TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   [OrderStatus.PENDING]: [OrderStatus.ACCEPTED, OrderStatus.CANCELLED],
@@ -96,6 +103,7 @@ const CLOSED_STATUSES: OrderStatus[] = [
 const ORDER_INCLUDE = {
   user: { select: CONTACT_USER_SELECT },
   driver: { include: { user: { select: CONTACT_USER_SELECT } } },
+  dropoffs: DROPOFFS_INCLUDE,
 } satisfies Prisma.OrderInclude;
 
 @Injectable()
@@ -115,12 +123,31 @@ export class OrdersService {
 
   async create(userId: string, dto: CreateOrderDto): Promise<ServiceResult> {
     try {
+      // Multi-drop: the list is the truth; the flat dropoff* columns are
+      // derived from it (last stop's position, all names) for older clients.
+      const stops = dto.dropoffs && dto.dropoffs.length > 1 ? dto.dropoffs : null;
+      const last = stops ? stops[stops.length - 1] : null;
+      const dropoff = stops
+        ? {
+            location: dropoffSummary(stops),
+            lat: last!.lat,
+            lng: last!.lng,
+            phone: stops[0].phone ?? dto.dropoffPhone,
+          }
+        : {
+            location: dto.dropoffLocation,
+            lat: dto.dropoffLat,
+            lng: dto.dropoffLng,
+            phone: dto.dropoffPhone,
+          };
+
       const quoted = await this.pricing.estimate({
         vehicleType: dto.vehicleType,
         pickupLat: dto.pickupLat,
         pickupLng: dto.pickupLng,
-        dropoffLat: dto.dropoffLat,
-        dropoffLng: dto.dropoffLng,
+        dropoffLat: dropoff.lat,
+        dropoffLng: dropoff.lng,
+        dropoffs: stops?.map(({ lat, lng }) => ({ lat, lng })),
       });
       if (quoted.error) return quoted as ServiceResult<string>;
 
@@ -134,13 +161,26 @@ export class OrdersService {
           vehicleType: dto.vehicleType as VehicleType,
           description: dto.description,
           pickupLocation: dto.pickupLocation,
-          dropoffLocation: dto.dropoffLocation,
+          dropoffLocation: dropoff.location,
           pickupLat: dto.pickupLat,
           pickupLng: dto.pickupLng,
-          dropoffLat: dto.dropoffLat,
-          dropoffLng: dto.dropoffLng,
+          dropoffLat: dropoff.lat,
+          dropoffLng: dropoff.lng,
           pickupPhone: dto.pickupPhone,
-          dropoffPhone: dto.dropoffPhone,
+          dropoffPhone: dropoff.phone,
+          ...(stops
+            ? {
+                dropoffs: {
+                  create: stops.map((stop, index) => ({
+                    sequence: index + 1,
+                    location: stop.location.trim(),
+                    lat: stop.lat,
+                    lng: stop.lng,
+                    phone: stop.phone ?? null,
+                  })),
+                },
+              }
+            : {}),
           distanceKm: quote.distanceKm,
           durationMins: quote.durationMins,
           fare: quote.fare,
@@ -405,6 +445,7 @@ export class OrdersService {
       const orders = await this.prisma.order.findMany({
         where: { userId, status: { in: TRACKABLE_STATUSES } },
         include: {
+          dropoffs: DROPOFFS_INCLUDE,
           driver: {
             include: {
               location: true,
@@ -429,6 +470,19 @@ export class OrdersService {
             currency: order.currency,
             pickup: { name: order.pickupLocation, lat: order.pickupLat, lng: order.pickupLng },
             dropoff: { name: order.dropoffLocation, lat: order.dropoffLat, lng: order.dropoffLng },
+            // Multi-drop orders only; empty for a single drop-off.
+            dropoffs:
+              order.dropoffs.length > 1
+                ? order.dropoffs.map((d) => ({
+                    id: d.id,
+                    sequence: d.sequence,
+                    name: d.location,
+                    lat: d.lat,
+                    lng: d.lng,
+                    status: d.status,
+                    deliveredAt: d.deliveredAt?.toISOString() ?? null,
+                  }))
+                : [],
             createdAt: order.createdAt.toISOString(),
             driver: driver
               ? {
@@ -514,7 +568,37 @@ export class OrdersService {
 
     const isCash = order.paymentMethod === PaymentMethod.CASH;
 
-    const updated = await this.prisma.$transaction(async (tx) => {
+    let updated;
+    try {
+      updated = await this.settle(order, status, isCash);
+    } catch (e) {
+      if (e instanceof AlreadySettledError) return conflict('This order is already finished');
+      throw e;
+    }
+
+    if (updated.driver && this.drivers.workBlockReason(updated.driver)) {
+      await this.redis.setUnavailable(updated.driver.id, updated.driver.vehicleType);
+    }
+
+    this.events.emit('order.status-changed', updated);
+    if (status === OrderStatus.DELIVERED) this.events.emit('order.delivered', updated);
+
+    await this.announceCapacityFreed(updated.driverId);
+
+    return ok(updated);
+  }
+
+  /** Pays out and closes the order, exactly once even if two requests race. */
+  private settle(order: Order, status: OrderStatus, isCash: boolean) {
+    return this.prisma.$transaction(async (tx) => {
+      // Claim the order first: a second, concurrent "delivered" finds nothing to
+      // claim and stops before the wallet is touched.
+      const claimed = await tx.order.updateMany({
+        where: { id: order.id, status: { notIn: [...SETTLING_STATUSES, ...CLOSED_STATUSES] } },
+        data: { status },
+      });
+      if (claimed.count === 0) throw new AlreadySettledError();
+
       const wallet = await tx.driverWallet.upsert({
         where: { driverId: order.driverId! },
         create: { driverId: order.driverId! },
@@ -558,6 +642,13 @@ export class OrdersService {
 
       const now = new Date();
 
+      // Multi-drop: finishing the order covers any stop not yet ticked off
+      // (an admin closing it, or an older rider app that only knows "delivered").
+      await tx.orderDropoff.updateMany({
+        where: { orderId: order.id, status: DropoffStatus.PENDING },
+        data: { status: DropoffStatus.DELIVERED, deliveredAt: now },
+      });
+
       return tx.order.update({
         where: { id: order.id },
         data: {
@@ -569,17 +660,74 @@ export class OrdersService {
         include: ORDER_INCLUDE,
       });
     });
+  }
 
-    if (updated.driver && this.drivers.workBlockReason(updated.driver)) {
-      await this.redis.setUnavailable(updated.driver.id, updated.driver.vehicleType);
+  /**
+   * Multi-drop: the rider handed over the package at one drop-off. The last one
+   * finishes the order (same as "delivered" on a single-drop order).
+   */
+  async deliverDropoff(orderId: string, dropoffId: string, user: JwtUser): Promise<ServiceResult> {
+    try {
+      const order = await this.prisma.order.findUnique({
+        where: { id: orderId },
+        include: { dropoffs: DROPOFFS_INCLUDE },
+      });
+      if (!order) return notFound('Order not found');
+
+      const isDriver = await this.isAssignedDriver(order, user);
+      if (!isDriver && !user.roles?.includes('ADMIN')) {
+        return forbidden('Only the assigned rider can mark a drop-off delivered');
+      }
+
+      const stop = order.dropoffs.find((d) => d.id === dropoffId);
+      if (!stop) return notFound('That drop-off is not on this order');
+      if (stop.status === DropoffStatus.DELIVERED) return conflict('This drop-off is already marked delivered');
+
+      if (!IN_HAND_STATUSES.includes(order.status)) {
+        return badRequest(
+          CLOSED_STATUSES.includes(order.status)
+            ? 'This order is already finished'
+            : 'Confirm the pickup first, then the drop-offs',
+        );
+      }
+
+      const marked = await this.prisma.orderDropoff.updateMany({
+        where: { id: dropoffId, status: DropoffStatus.PENDING },
+        data: { status: DropoffStatus.DELIVERED, deliveredAt: new Date() },
+      });
+      if (marked.count === 0) return conflict('This drop-off is already marked delivered');
+
+      // Count from the database, not the list read above: two stops ticked at
+      // the same moment must still finish the order.
+      const remaining = await this.prisma.orderDropoff.count({
+        where: { orderId, status: DropoffStatus.PENDING },
+      });
+
+      if (remaining === 0) {
+        const done = await this.complete(order, OrderStatus.DELIVERED);
+        // Lost a race with another "last stop": the order is finished either way.
+        if (done.error === ERR.CONFLICT) return this.findOne(orderId);
+        return done;
+      }
+
+      const updated = await this.prisma.order.update({
+        where: { id: orderId },
+        data: order.status === OrderStatus.PICKED_UP ? { status: OrderStatus.IN_TRANSIT } : {},
+        include: ORDER_INCLUDE,
+      });
+
+      this.events.emit('order.status-changed', updated);
+      this.events.emit('order.dropoff-delivered', {
+        order: updated,
+        dropoff: { ...stop, status: DropoffStatus.DELIVERED },
+        delivered: updated.dropoffs.length - remaining,
+        total: updated.dropoffs.length,
+      });
+
+      return ok(updated);
+    } catch (e) {
+      return this.response.errorHandler(e);
     }
-
-    this.events.emit('order.status-changed', updated);
-    if (status === OrderStatus.DELIVERED) this.events.emit('order.delivered', updated);
-
-    await this.announceCapacityFreed(updated.driverId);
-
-    return ok(updated);
   }
 
   private async announceCapacityFreed(driverId: string | null): Promise<void> {

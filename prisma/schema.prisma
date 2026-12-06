@@ -59,6 +59,11 @@ enum OrderStatus {
   NO_DRIVER_FOUND
 }
 
+enum DropoffStatus {
+  PENDING
+  DELIVERED
+}
+
 enum DriverOrderActionType {
   SKIPPED
   RESERVED
@@ -133,8 +138,8 @@ enum BidStatus {
 model User {
   id String @id @default(uuid())
 
-  email String? @unique
-  password String?
+  email       String? @unique
+  password    String?
   firebaseUid String? @unique
 
   authProvider  AuthProvider @default(PASSWORD)
@@ -144,8 +149,8 @@ model User {
   name      String?
   firstName String?
   lastName  String?
-  phone String?
-  photoUrl String?
+  phone     String?
+  photoUrl  String?
 
   roles UserRole[]
 
@@ -155,40 +160,40 @@ model User {
   accountType           AccountType?
   onboardingStep        OnboardingStep @default(PHONE)
   onboardingCompletedAt DateTime?
-  profilePhotoUrl String?
-  profilePhotoKey String?
-  livenessPassedAt DateTime?
+  profilePhotoUrl       String?
+  profilePhotoKey       String?
+  livenessPassedAt      DateTime?
 
   lastLoginAt DateTime?
   deletedAt   DateTime?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 
-  driver       Driver?
-  orders       Order[]       @relation("UserOrders")
-  addresses    Address[]
-  rideRequests RideRequest[]
-  messages     RideMessage[]
-  ratingsGiven RideRating[]  @relation("RatingsGiven")
-  deviceTokens DeviceToken[]
-  auditLogs        AuditLog[]       @relation("AuditActor")
-  ticketsRaised    SupportTicket[]  @relation("TicketRequester")
-  ticketsAssigned  SupportTicket[]  @relation("TicketAssignee")
-  supportMessages  SupportMessage[] @relation("SupportSender")
+  driver           Driver?
+  orders           Order[]                  @relation("UserOrders")
+  addresses        Address[]
+  rideRequests     RideRequest[]
+  messages         RideMessage[]
+  ratingsGiven     RideRating[]             @relation("RatingsGiven")
+  deviceTokens     DeviceToken[]
+  auditLogs        AuditLog[]               @relation("AuditActor")
+  ticketsRaised    SupportTicket[]          @relation("TicketRequester")
+  ticketsAssigned  SupportTicket[]          @relation("TicketAssignee")
+  supportMessages  SupportMessage[]         @relation("SupportSender")
   deletionRequests AccountDeletionRequest[]
 }
 
 model DeviceToken {
-  id       String         @id @default(uuid())
-  userId   String
-  token    String         @unique
-  platform DevicePlatform @default(ANDROID)
+  id         String         @id @default(uuid())
+  userId     String
+  token      String         @unique
+  platform   DevicePlatform @default(ANDROID)
   deviceId   String?
   deviceName String?
   appVersion String?
   lastUsedAt DateTime?
-  createdAt  DateTime  @default(now())
-  updatedAt  DateTime  @updatedAt
+  createdAt  DateTime       @default(now())
+  updatedAt  DateTime       @updatedAt
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -313,10 +318,10 @@ model PlaceCache {
   latitude    Float
   longitude   Float
   searchCount Int      @default(1)
-  category String?
-  searchText String?
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
+  category    String?
+  searchText  String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 
   @@index([latitude, longitude])
   @@map("place_cache")
@@ -419,18 +424,43 @@ model Order {
   createdAt          DateTime      @default(now())
   updatedAt          DateTime      @updatedAt
 
-  user         User                @relation("UserOrders", fields: [userId], references: [id])
-  driver       Driver?             @relation("DriverOrders", fields: [driverId], references: [id])
-  rideRequest  RideRequest?
-  messages     RideMessage[]
-  ratings      RideRating[]
-  driverActions DriverOrderAction[]
+  user           User                @relation("UserOrders", fields: [userId], references: [id])
+  driver         Driver?             @relation("DriverOrders", fields: [driverId], references: [id])
+  rideRequest    RideRequest?
+  messages       RideMessage[]
+  ratings        RideRating[]
+  driverActions  DriverOrderAction[]
+  // Multi-drop orders only (2+ rows, in the customer's order). Single-drop
+  // orders have none and use the dropoff* columns alone. On multi-drop orders
+  // the dropoff* columns hold the last stop, for older app versions.
+  dropoffs       OrderDropoff[]
   supportTickets SupportTicket[]
 
   @@index([status, createdAt])
   @@index([userId, createdAt])
   @@index([driverId, createdAt])
   @@index([status, pickupLat, pickupLng])
+}
+
+/// One delivery point of a multi-drop order: one pickup, several drop-offs.
+model OrderDropoff {
+  id          String        @id @default(uuid())
+  orderId     String
+  // 1-based, in the order the customer entered them.
+  sequence    Int
+  location    String
+  lat         Float
+  lng         Float
+  phone       String?       @db.VarChar(20)
+  status      DropoffStatus @default(PENDING)
+  deliveredAt DateTime?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@unique([orderId, sequence])
+  @@map("order_dropoffs")
 }
 
 model DriverOrderAction {
@@ -582,20 +612,20 @@ enum SupportPriority {
 }
 
 model SupportTicket {
-  id         String          @id @default(uuid())
-  reference  String          @unique
-  requesterId String
-  orderId    String?
-  subject    String
-  category   String?
-  status     SupportStatus   @default(OPEN)
-  priority   SupportPriority @default(NORMAL)
-  assigneeId String?
-  lastMessageAt DateTime     @default(now())
-  resolvedAt DateTime?
-  closedAt   DateTime?
-  createdAt  DateTime        @default(now())
-  updatedAt  DateTime        @updatedAt
+  id            String          @id @default(uuid())
+  reference     String          @unique
+  requesterId   String
+  orderId       String?
+  subject       String
+  category      String?
+  status        SupportStatus   @default(OPEN)
+  priority      SupportPriority @default(NORMAL)
+  assigneeId    String?
+  lastMessageAt DateTime        @default(now())
+  resolvedAt    DateTime?
+  closedAt      DateTime?
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
 
   requester User             @relation("TicketRequester", fields: [requesterId], references: [id])
   assignee  User?            @relation("TicketAssignee", fields: [assigneeId], references: [id])

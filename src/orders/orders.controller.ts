@@ -250,6 +250,33 @@ export class OrdersController {
     }
   }
 
+  @Post(':id/dropoffs/:dropoffId/delivered')
+  @ApiOperation({
+    summary: 'Multi-drop: mark one drop-off delivered',
+    description:
+      'For orders with several drop-offs. The assigned rider ticks off each stop after handing over the package; the order must be picked up. The first stop moves PICKED_UP to IN_TRANSIT; the last one finishes the order as DELIVERED and settles the fare, like PATCH /status DELIVERED.',
+  })
+  @ApiParam(ORDER_ID_PARAM)
+  @ApiParam({ name: 'dropoffId', format: 'uuid', description: 'One of the order’s dropoffs[].id' })
+  @ApiOkEnvelope({ ...ORDER_EXAMPLE, status: 'IN_TRANSIT' }, { message: 'Drop-off delivered' })
+  @ApiValidationError('Confirm the pickup first, then the drop-offs')
+  @ApiConflict('This drop-off is already marked delivered')
+  @ApiUnauthorized()
+  @ApiForbidden('Only the assigned rider can mark a drop-off delivered')
+  @ApiNotFound('That drop-off is not on this order')
+  async deliverDropoff(
+    @Param('id') id: string,
+    @Param('dropoffId') dropoffId: string,
+    @CurrentUser() user: JwtUser,
+  ) {
+    try {
+      const result = await this.ordersService.deliverDropoff(id, dropoffId, user);
+      return this.response.handle(result, { message: 'Drop-off delivered' });
+    } catch (e) {
+      return this.response.exception(e);
+    }
+  }
+
   @Post(':id/cancel')
   @ApiOperation({
     summary: 'Cancel a trip',

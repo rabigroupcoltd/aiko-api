@@ -28,6 +28,7 @@ import { DispatchStatus, deriveDispatchStatus } from './driver-status.util';
 import { MarketplaceQueryDto } from './dto/marketplace.dto';
 import { CompatibilityResult, OrderCompatibilityService } from './order-compatibility.service';
 import { RouteOptimizerService } from './route-optimizer.service';
+import { DROPOFFS_INCLUDE } from '../orders/dropoffs.util';
 import { Point, RoutableOrder, bestRouteLengthKm, stopsFor } from './route.util';
 
 export interface MarketplaceCard {
@@ -40,6 +41,8 @@ export interface MarketplaceCard {
   dropoffLocation: string;
   dropoffLat: number;
   dropoffLng: number;
+  /** Multi-drop orders: every drop-off in the customer's order. Empty for one drop-off. */
+  dropoffs: { location: string; lat: number; lng: number }[];
   distanceKm: number;
   durationMins: number;
   earnings: number;
@@ -53,6 +56,7 @@ export interface MarketplaceCard {
 
 const ACTIVE_ORDER_INCLUDE = {
   user: { select: CONTACT_USER_SELECT },
+  dropoffs: DROPOFFS_INCLUDE,
 } satisfies Prisma.OrderInclude;
 
 @Injectable()
@@ -156,7 +160,10 @@ export class MarketplaceService {
 
       const driver = gate.body as Driver;
 
-      const order = await this.prisma.order.findUnique({ where: { id: orderId } });
+      const order = await this.prisma.order.findUnique({
+        where: { id: orderId },
+        include: { dropoffs: DROPOFFS_INCLUDE },
+      });
       if (!order) return notFound('Order not found');
 
       if (order.status !== OrderStatus.SEARCHING_FOR_DRIVER || order.driverId) {
@@ -208,6 +215,7 @@ export class MarketplaceService {
         include: {
           user: { select: CONTACT_USER_SELECT },
           driver: { include: { user: { select: CONTACT_USER_SELECT } } },
+          dropoffs: DROPOFFS_INCLUDE,
         },
       });
 
@@ -437,6 +445,8 @@ export class MarketplaceService {
           },
         },
       },
+      // Multi-drop orders: every stop counts when judging the detour.
+      include: { dropoffs: DROPOFFS_INCLUDE },
       orderBy: { createdAt: 'asc' },
       take: Math.max(limit * 4, 40),
     });
@@ -449,7 +459,10 @@ export class MarketplaceService {
     );
   }
 
-  private toCard(order: Order, compatibility: CompatibilityResult): MarketplaceCard {
+  private toCard(
+    order: Order & { dropoffs?: { location: string; lat: number; lng: number }[] },
+    compatibility: CompatibilityResult,
+  ): MarketplaceCard {
     return {
       id: order.id,
       vehicleType: order.vehicleType,
@@ -460,6 +473,10 @@ export class MarketplaceService {
       dropoffLocation: order.dropoffLocation,
       dropoffLat: order.dropoffLat,
       dropoffLng: order.dropoffLng,
+      dropoffs:
+        order.dropoffs && order.dropoffs.length > 1
+          ? order.dropoffs.map((d) => ({ location: d.location, lat: d.lat, lng: d.lng }))
+          : [],
       distanceKm: order.distanceKm,
       durationMins: order.durationMins,
       earnings: order.driverEarnings,

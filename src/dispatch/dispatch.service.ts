@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { Order, OrderStatus } from '@prisma/client';
 import { haversineKm } from '../common/geo.util';
+import { DROPOFFS_INCLUDE } from '../orders/dropoffs.util';
 import { DriversService } from '../drivers/drivers.service';
 import { RideEventsService } from '../events/ride-events.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -231,6 +232,7 @@ export class DispatchService implements OnModuleInit {
         userId: { not: driver.userId },
         driverActions: { none: { driverId, action: 'SKIPPED' } },
       },
+      include: { dropoffs: DROPOFFS_INCLUDE },
       orderBy: { createdAt: 'desc' },
       take: 20,
     });

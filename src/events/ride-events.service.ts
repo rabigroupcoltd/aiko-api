@@ -16,6 +16,7 @@ export type RideEventName =
   | 'order.no-driver-found'
   | 'order.assignment-declined'
   | 'order.reassigned'
+  | 'order.dropoff-delivered'
   | 'ride-request.created'
   | 'ride-request.bid'
   | 'ride-request.bid-accepted'

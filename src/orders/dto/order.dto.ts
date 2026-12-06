@@ -1,6 +1,9 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
   IsBoolean,
   IsEnum,
   IsInt,
@@ -13,6 +16,7 @@ import {
   MaxLength,
   Min,
   MinLength,
+  ValidateNested,
 } from 'class-validator';
 import { VEHICLE_TYPES } from '../../pricing/dto/pricing.dto';
 
@@ -31,6 +35,30 @@ export const ORDER_STATUSES = [
   'NO_DRIVER_FOUND',
   'CANCELLED',
 ] as const;
+
+export class DropoffInputDto {
+  @ApiProperty({ example: 'Kpakungu Market, Minna', maxLength: 500 })
+  @IsString()
+  @MinLength(1)
+  @MaxLength(500)
+  location: string;
+
+  @ApiProperty({ example: 9.5917 })
+  @Type(() => Number)
+  @IsLatitude()
+  lat: number;
+
+  @ApiProperty({ example: 6.5403 })
+  @Type(() => Number)
+  @IsLongitude()
+  lng: number;
+
+  @ApiPropertyOptional({ example: '+2348037654321', maxLength: 20, description: 'Who receives at this stop.' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  phone?: string;
+}
 
 export class CreateOrderDto {
   @ApiProperty({ enum: VEHICLE_TYPES, example: 'TRICYCLE' })
@@ -97,6 +125,19 @@ export class CreateOrderDto {
   @IsString()
   @MaxLength(20)
   dropoffPhone?: string;
+
+  @ApiPropertyOptional({
+    type: () => [DropoffInputDto],
+    description:
+      'Multi-drop: one pickup, 2 to 3 drop-offs in delivery order. The fare covers the road distance through all of them. The order\'s dropoffLocation/Lat/Lng/Phone are then derived from this list (the last stop\'s position, all stop names joined by →).',
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(2)
+  @ArrayMaxSize(3)
+  @ValidateNested({ each: true })
+  @Type(() => DropoffInputDto)
+  dropoffs?: DropoffInputDto[];
 
   @ApiProperty({ enum: ['CASH', 'BANK_TRANSFER'], example: 'CASH' })
   @IsEnum(['CASH', 'BANK_TRANSFER'])

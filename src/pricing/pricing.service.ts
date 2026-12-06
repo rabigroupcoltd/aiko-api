@@ -150,10 +150,7 @@ export class PricingService implements OnModuleInit {
       const ruleResult = await this.getActiveRule(dto.vehicleType as VehicleType);
       if (ruleResult.error) return ruleResult as ServiceResult<string>;
 
-      const { distanceKm } = await this.distance.roadDistanceKm(
-        { lat: dto.pickupLat, lng: dto.pickupLng },
-        { lat: dto.dropoffLat, lng: dto.dropoffLng },
-      );
+      const distanceKm = await this.tripDistanceKm(dto);
 
       return ok(this.quoteFromRule(ruleResult.body as PricingRule, distanceKm));
     } catch (e) {
@@ -164,15 +161,29 @@ export class PricingService implements OnModuleInit {
   async estimateAll(dto: Omit<FareEstimateDto, 'vehicleType'>): Promise<ServiceResult> {
     try {
       const rules = await this.prisma.pricingRule.findMany({ where: { isActive: true } });
-      const { distanceKm } = await this.distance.roadDistanceKm(
-        { lat: dto.pickupLat, lng: dto.pickupLng },
-        { lat: dto.dropoffLat, lng: dto.dropoffLng },
-      );
+      const distanceKm = await this.tripDistanceKm(dto);
 
       return ok(rules.map((rule) => this.quoteFromRule(rule, distanceKm)));
     } catch (e) {
       return this.response.errorHandler(e);
     }
+  }
+
+  /**
+   * Road distance of the whole trip. With several drop-offs it is the sum of
+   * each leg in the customer's order: pickup → 1st → 2nd → 3rd.
+   */
+  async tripDistanceKm(dto: Omit<FareEstimateDto, 'vehicleType'>): Promise<number> {
+    const stops =
+      dto.dropoffs && dto.dropoffs.length > 1
+        ? dto.dropoffs
+        : [{ lat: dto.dropoffLat, lng: dto.dropoffLng }];
+    const points = [{ lat: dto.pickupLat, lng: dto.pickupLng }, ...stops];
+
+    const legs = await Promise.all(
+      stops.map((stop, index) => this.distance.roadDistanceKm(points[index], stop)),
+    );
+    return Math.round(legs.reduce((sum, leg) => sum + leg.distanceKm, 0) * 100) / 100;
   }
 
   quoteFromRule(rule: PricingRule, distanceKm: number): FareQuote {
