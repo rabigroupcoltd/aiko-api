@@ -56,6 +56,9 @@ export interface AssignableRider {
   blockedReason: string | null;
 }
 
+/** Orders an admin can move to another rider: held, but the package not collected yet. */
+export const REASSIGNABLE_STATUSES: OrderStatus[] = [OrderStatus.RESERVED, OrderStatus.DRIVER_ARRIVING_PICKUP];
+
 function searchStart(order: Pick<Order, 'searchStartedAt' | 'createdAt'>): Date {
   return order.searchStartedAt ?? order.createdAt;
 }
@@ -279,6 +282,142 @@ export class AdminDispatchService {
     }
   }
 
+  /**
+   * Moves an order a rider holds (not yet picked up) straight to another rider.
+   * One transaction: the order is only moved if it is still with the rider we
+   * read, so a rider picking up at the same moment wins and nothing is half done.
+   */
+  async reassign(
+    orderId: string,
+    driverId: string,
+    actor: JwtUser,
+    confirmWarnings = false,
+    reason?: string,
+  ): Promise<ServiceResult> {
+    try {
+      const order = await this.prisma.order.findUnique({
+        where: { id: orderId },
+        include: { driver: { include: { user: { select: { name: true } } } } },
+      });
+      if (!order) return notFound('Order not found');
+
+      const fromDriverId = order.driverId;
+      if (!fromDriverId) {
+        return badRequest('This order has no rider yet. Use Assign instead.');
+      }
+      if (!REASSIGNABLE_STATUSES.includes(order.status)) {
+        return badRequest(
+          order.status === OrderStatus.PICKED_UP || order.status === OrderStatus.IN_TRANSIT
+            ? 'The rider already has the package, so this order cannot be moved. Call the rider.'
+            : `An order that is ${order.status.toLowerCase().replace(/_/g, ' ')} cannot be moved.`,
+        );
+      }
+      if (fromDriverId === driverId) return badRequest('This rider already has this order');
+
+      const driver = await this.prisma.driver.findUnique({
+        where: { id: driverId },
+        include: {
+          user: { select: { id: true, name: true, phone: true, profilePhotoUrl: true } },
+          location: true,
+        },
+      });
+      if (!driver) return notFound('Rider not found');
+      if (driver.vehicleType !== order.vehicleType) {
+        return badRequest(
+          `This order needs a ${order.vehicleType.toLowerCase()} and this rider drives a ${driver.vehicleType.toLowerCase()}`,
+        );
+      }
+      if (driver.userId === order.userId) return badRequest('A rider cannot deliver their own order');
+
+      const rider = await this.describeRider(driver, order);
+      if (rider.blockedReason) return forbidden(rider.blockedReason);
+      if (rider.warnings.length && !confirmWarnings) {
+        return badRequest(`Confirm to assign anyway: ${rider.warnings.join('; ')}`);
+      }
+
+      const now = new Date();
+      const outcome = await this.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "Driver" WHERE id = ${driverId} FOR UPDATE`;
+
+        const held = await tx.order.count({
+          where: { driverId, status: { in: DRIVER_ACTIVE_STATUSES } },
+        });
+        if (held >= MAX_RESERVED_ORDERS_PER_DRIVER && !confirmWarnings) return 'CAPACITY' as const;
+
+        const moved = await tx.order.updateMany({
+          where: { id: orderId, driverId: fromDriverId, status: { in: REASSIGNABLE_STATUSES } },
+          data: {
+            driverId,
+            status: OrderStatus.RESERVED,
+            reservedAt: now,
+            acceptedAt: now,
+            assignedById: actor.sub,
+            assignedAt: now,
+          },
+        });
+        if (moved.count === 0) return 'MOVED_ON' as const;
+
+        // The new rider holds it; the old one must not see it offered again.
+        await tx.driverOrderAction.upsert({
+          where: { orderId_driverId: { orderId, driverId } },
+          create: { orderId, driverId, action: 'RESERVED' },
+          update: { action: 'RESERVED', hiddenUntil: null },
+        });
+        await tx.driverOrderAction.upsert({
+          where: { orderId_driverId: { orderId, driverId: fromDriverId } },
+          create: { orderId, driverId: fromDriverId, action: 'SKIPPED' },
+          update: { action: 'SKIPPED', hiddenUntil: null },
+        });
+
+        await tx.driver.update({ where: { id: driverId }, data: { acceptedTrips: { increment: 1 } } });
+        await tx.driver.updateMany({
+          where: { id: fromDriverId, acceptedTrips: { gt: 0 } },
+          data: { acceptedTrips: { decrement: 1 } },
+        });
+
+        return 'OK' as const;
+      });
+
+      if (outcome === 'CAPACITY') return badRequest('MAX_ORDER_CAPACITY_REACHED');
+      if (outcome === 'MOVED_ON') {
+        return conflict('This order has already moved on. Refresh and check its status.');
+      }
+
+      const reassigned = await this.prisma.order.findUnique({
+        where: { id: orderId },
+        include: ORDER_INCLUDE,
+      });
+      const eta = reassigned ? await this.routes.customerEta(reassigned) : null;
+
+      // Old rider first, so their app drops the order before anything else arrives.
+      this.events.emit('order.reassigned', { order: reassigned, fromDriverId, toDriverId: driverId });
+      this.events.emit('order.reserved', {
+        order: reassigned,
+        driverId,
+        eta,
+        heldByDriver: rider.held + 1,
+        assignedByAdmin: true,
+        reassigned: true,
+      });
+
+      const fromName = order.driver?.user?.name ?? 'a rider';
+      await this.audit.record({
+        actor,
+        action: 'order.reassign',
+        entity: AuditEntity.ORDER,
+        entityId: orderId,
+        summary: `Moved order from ${fromName} to ${driver.user?.name ?? 'a rider'}${reason ? ` (${reason})` : ''}`,
+        metadata: { fromDriverId, toDriverId: driverId, previousStatus: order.status, reason: reason ?? null, warnings: rider.warnings },
+      });
+
+      this.logger.log(`Order ${orderId} moved from ${fromDriverId} to ${driverId} by admin ${actor.sub}`);
+
+      return ok({ order: reassigned, fromDriverId, warnings: rider.warnings });
+    } catch (e) {
+      return this.response.errorHandler(e);
+    }
+  }
+
   /** A rider hands back an order an admin gave them, and it goes back on the market. */
   async release(orderId: string, userId: string): Promise<ServiceResult> {
     try {
@@ -412,7 +551,11 @@ export class AdminDispatchService {
       held,
       capacity: MAX_RESERVED_ORDERS_PER_DRIVER,
       warnings,
-      blockedReason: driver.isBlocked ? 'This rider is blocked' : null,
+      blockedReason: driver.isBlocked
+        ? 'This rider is blocked'
+        : order.driverId === driver.id
+          ? 'Has this order now'
+          : null,
     };
   }
 }

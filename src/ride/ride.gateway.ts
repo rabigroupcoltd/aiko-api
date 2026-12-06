@@ -109,6 +109,26 @@ export class RideGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
       void this.closeCard(order.id, REMOVAL_REASONS.TAKEN, driverId);
     });
 
+    this.events.on<any>('order.reassigned').subscribe(({ payload }) => {
+      const { order, fromDriverId } = payload ?? {};
+      if (!order?.id || !fromDriverId) return;
+
+      // The old rider's app refreshes its active orders on ORDER_CANCELLED, so
+      // the moved order disappears from it.
+      this.toDriver(
+        fromDriverId,
+        info(INFO_CODES.ORDER_CANCELLED, 'This delivery was moved to another rider', {
+          order: { id: order.id, status: order.status },
+          reassigned: true,
+        }),
+      );
+      // No more chat for the old rider, and the customer stops watching them.
+      this.server.in(driverRoom(fromDriverId)).socketsLeave(rideRoom(order.id));
+      this.server.in(userRoom(order.userId)).socketsLeave(driverWatchRoom(fromDriverId));
+      // order.driverId is the new rider now: let them into the trip's chat.
+      this.joinTripRoom(order);
+    });
+
     this.events.on<any>('order.no-driver-found').subscribe(({ payload }) => {
       if (!payload) return;
 

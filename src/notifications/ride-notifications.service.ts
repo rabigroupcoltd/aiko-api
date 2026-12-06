@@ -34,6 +34,7 @@ export class RideNotificationsService implements OnModuleInit {
     this.subscribe('order.delivered', (payload) => this.onOrderDelivered(payload));
     this.subscribe('order.no-driver-found', (payload) => this.onNoDriverFound(payload));
     this.subscribe('order.assignment-declined', (payload) => this.onAssignmentDeclined(payload));
+    this.subscribe('order.reassigned', (payload) => this.onReassigned(payload));
     this.subscribe('driver.went-dark', (payload) => this.onDriverWentDark(payload));
     this.subscribe('driver.shift-ended', (payload) => this.onShiftEnded(payload));
 
@@ -104,6 +105,7 @@ export class RideNotificationsService implements OnModuleInit {
     eta?: { pickupMinutes: number | null } | null;
     heldByDriver?: number;
     assignedByAdmin?: boolean;
+    reassigned?: boolean;
   }) {
     const order = payload?.order;
     if (!order?.driverId) return;
@@ -135,7 +137,7 @@ export class RideNotificationsService implements OnModuleInit {
 
     await this.push.sendToUsers([order.userId], {
       type: PUSH_TYPES.ORDER_RESERVED,
-      title: 'Driver found 🎉',
+      title: payload.reassigned ? 'You have a new rider' : 'Driver found 🎉',
       body: detail ? `${driverName} · ${detail}` : `${driverName} is on the way`,
       collapseKey: `order:${order.id}`,
       ttlSeconds: TRIP_TTL_SECONDS,
@@ -147,6 +149,21 @@ export class RideNotificationsService implements OnModuleInit {
         pickupEtaMinutes: pickupMinutes ?? null,
         driverHandlingOtherOrders: (payload.heldByDriver ?? 1) > 1,
       },
+    });
+  }
+
+  /** The old rider: the order was moved off them by an admin. */
+  private async onReassigned(payload: { order: any; fromDriverId: string }) {
+    const order = payload?.order;
+    if (!order?.id || !payload.fromDriverId) return;
+
+    await this.push.sendToDrivers([payload.fromDriverId], {
+      type: PUSH_TYPES.ORDER_RELEASED,
+      title: 'Delivery moved to another rider',
+      body: `Aiko gave ${order.pickupLocation} → ${order.dropoffLocation} to another rider. You don't need to go.`,
+      collapseKey: `order:${order.id}:driver`,
+      ttlSeconds: TRIP_TTL_SECONDS,
+      data: { dedupeKey: `order-reassigned:${order.id}:${payload.fromDriverId}`, orderId: order.id },
     });
   }
 

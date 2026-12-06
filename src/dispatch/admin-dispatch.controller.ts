@@ -13,7 +13,7 @@ import {
 } from '../common/swagger/api-envelope.decorator';
 import { NO_DRIVER_REVIVE_MINUTES } from './dispatch.constants';
 import { AdminDispatchService } from './admin-dispatch.service';
-import { AssignOrderDto } from './dto/admin-dispatch.dto';
+import { AssignOrderDto, ReassignOrderDto } from './dto/admin-dispatch.dto';
 
 const ORDER_ID_PARAM = {
   name: 'id',
@@ -81,6 +81,30 @@ export class AdminDispatchController {
     try {
       const result = await this.adminDispatch.assign(id, dto.driverId, user, dto.confirmWarnings);
       return this.response.handle(result, { message: 'Order assigned' });
+    } catch (e) {
+      return this.response.exception(e);
+    }
+  }
+
+  @Post('orders/:id/reassign')
+  @ApiOperation({
+    summary: 'Move an order to a different rider',
+    description:
+      'For an order a rider holds but has not picked up yet (RESERVED or DRIVER_ARRIVING_PICKUP). The order moves to the new rider in one step, so it is never left without a rider. The old rider is told it was moved and it leaves their app; the new rider is told it was assigned to them; the customer is told their rider changed.',
+  })
+  @ApiParam(ORDER_ID_PARAM)
+  @ApiValidationError('Confirm to assign anyway: Off shift')
+  @ApiNotFound('Order not found')
+  @ApiConflict('This order has already moved on')
+  @ApiAdminErrors()
+  async reassign(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ReassignOrderDto,
+    @CurrentUser() user: JwtUser,
+  ) {
+    try {
+      const result = await this.adminDispatch.reassign(id, dto.driverId, user, dto.confirmWarnings, dto.reason);
+      return this.response.handle(result, { message: 'Order moved to the new rider' });
     } catch (e) {
       return this.response.exception(e);
     }
