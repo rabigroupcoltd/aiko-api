@@ -1,5 +1,5 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
-import { PricingRule, VehicleType } from '@prisma/client';
+import { OrderStatus, PricingRule, VehicleType } from '@prisma/client';
 import { round2 } from '../common/geo.util';
 import { SUPPORTED_VEHICLE_TYPES, isSupportedVehicleType } from '../common/vehicle-types';
 import { ResponsesService } from '../common/responses/responses.service';
@@ -20,9 +20,19 @@ export interface FareQuote {
   currency: string;
   distanceKm: number;
   durationMins: number;
+  /** What the customer pays. Already discounted when `commissionWaived`. */
   fare: number;
   platformFee: number;
   driverEarnings: number;
+  /** Free-ride promo: the platform takes no commission on this trip. */
+  commissionWaived: boolean;
+  /** Full price before the waiver, shown crossed out. Null when not discounted. */
+  originalFare: number | null;
+  /**
+   * Free-commission rides this customer still has, counting this one. Null
+   * when the promo has no per-customer limit, or on quotes made without a customer.
+   */
+  freeRidesLeft: number | null;
   breakdown: {
     baseFare: number;
     distanceCharge: number;
@@ -31,6 +41,13 @@ export interface FareQuote {
     surgeMultiplier: number;
     minimumFareApplied: boolean;
   };
+}
+
+export interface FreeRideAllowance {
+  /** The customer's next order is commission-free. */
+  eligible: boolean;
+  /** Free rides left counting the next one; null when the promo has no per-customer limit. */
+  left: number | null;
 }
 
 @Injectable()
@@ -145,28 +162,82 @@ export class PricingService implements OnModuleInit {
     }
   }
 
-  async estimate(dto: FareEstimateDto): Promise<ServiceResult<FareQuote | string>> {
+  /** Pass `userId` to price for that customer, applying their free-ride promo if they have one left. */
+  async estimate(dto: FareEstimateDto, userId?: string): Promise<ServiceResult<FareQuote | string>> {
     try {
       const ruleResult = await this.getActiveRule(dto.vehicleType as VehicleType);
       if (ruleResult.error) return ruleResult as ServiceResult<string>;
 
-      const distanceKm = await this.tripDistanceKm(dto);
+      const [distanceKm, allowance] = await Promise.all([
+        this.tripDistanceKm(dto),
+        userId ? this.freeRideAllowance(userId) : Promise.resolve(null),
+      ]);
 
-      return ok(this.quoteFromRule(ruleResult.body as PricingRule, distanceKm));
+      const quote = this.quoteFromRule(ruleResult.body as PricingRule, distanceKm);
+      return ok(this.applyFreeRide(quote, allowance));
     } catch (e) {
       return this.response.errorHandler(e);
     }
   }
 
-  async estimateAll(dto: Omit<FareEstimateDto, 'vehicleType'>): Promise<ServiceResult> {
+  async estimateAll(dto: Omit<FareEstimateDto, 'vehicleType'>, userId?: string): Promise<ServiceResult> {
     try {
       const rules = await this.prisma.pricingRule.findMany({ where: { isActive: true } });
-      const distanceKm = await this.tripDistanceKm(dto);
+      const [distanceKm, allowance] = await Promise.all([
+        this.tripDistanceKm(dto),
+        userId ? this.freeRideAllowance(userId) : Promise.resolve(null),
+      ]);
 
-      return ok(rules.map((rule) => this.quoteFromRule(rule, distanceKm)));
+      return ok(
+        rules.map((rule) => this.applyFreeRide(this.quoteFromRule(rule, distanceKm), allowance)),
+      );
     } catch (e) {
       return this.response.errorHandler(e);
     }
+  }
+
+  /**
+   * Whether this customer's next order is commission-free, per the promo in
+   * admin Settings. `left` is how many free rides remain counting the next
+   * one, or null when the promo has no per-customer limit. Within a promo
+   * round, a slot is used by any waived order that is not cancelled and did
+   * not end with no rider found, so a ride that never happened gives it back.
+   */
+  async freeRideAllowance(userId: string): Promise<FreeRideAllowance> {
+    const promo = this.settings.freeCommission();
+    if (!promo.enabled) return { eligible: false, left: 0 };
+    if (promo.perCustomer === null) return { eligible: true, left: null };
+
+    const used = await this.prisma.order.count({
+      where: {
+        userId,
+        commissionWaived: true,
+        createdAt: { gte: promo.startedAt },
+        status: { notIn: [OrderStatus.CANCELLED, OrderStatus.NO_DRIVER_FOUND] },
+      },
+    });
+    const left = Math.max(0, promo.perCustomer - used);
+    return { eligible: left > 0, left };
+  }
+
+  /**
+   * On a free ride, the platform drops its commission and the customer pays
+   * only the rider's share: ₦1,200 with a 10% fee becomes ₦1,080, and the
+   * rider still earns ₦1,080. A trip with no commission to waive is left alone
+   * so it does not use up a slot.
+   */
+  applyFreeRide(quote: FareQuote, allowance: FreeRideAllowance | null): FareQuote {
+    const withCount = { ...quote, freeRidesLeft: allowance?.left ?? null };
+    if (!allowance?.eligible || quote.platformFee <= 0) return withCount;
+
+    return {
+      ...withCount,
+      originalFare: quote.fare,
+      fare: quote.fare - quote.platformFee,
+      platformFee: 0,
+      driverEarnings: quote.fare - quote.platformFee,
+      commissionWaived: true,
+    };
   }
 
   /**
@@ -208,6 +279,9 @@ export class PricingService implements OnModuleInit {
       fare,
       platformFee,
       driverEarnings: fare - platformFee,
+      commissionWaived: false,
+      originalFare: null,
+      freeRidesLeft: null,
       breakdown: {
         baseFare: rule.baseFare,
         distanceCharge: round2(distanceCharge),

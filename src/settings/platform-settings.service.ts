@@ -9,10 +9,17 @@ import {
 } from './platform-settings.constants';
 import { WorkHours, workHours } from './work-hours.util';
 
+/**
+ * Hidden row (not an admin-editable setting): when the current free-commission
+ * promo round began, as epoch milliseconds. Written when the promo is switched on.
+ */
+const FREE_COMMISSION_STARTED_AT = 'FREE_COMMISSION_STARTED_AT';
+
 @Injectable()
 export class PlatformSettingsService implements OnModuleInit {
   private readonly logger = new Logger(PlatformSettingsService.name);
   private readonly cache = new Map<PlatformSettingKey, number>();
+  private freeCommissionStartedAt = new Date(0);
 
   constructor(
     private prisma: PrismaService,
@@ -48,10 +55,30 @@ export class PlatformSettingsService implements OnModuleInit {
       const parsed = Number(row.value);
       this.cache.set(key, Number.isFinite(parsed) ? parsed : definition.default);
     }
+
+    const started = await this.prisma.platformSetting.findUnique({
+      where: { key: FREE_COMMISSION_STARTED_AT },
+    });
+    const startedMs = Number(started?.value);
+    // No row yet: the first round covers every order ever placed.
+    this.freeCommissionStartedAt = new Date(Number.isFinite(startedMs) ? startedMs : 0);
   }
 
   getNumber(key: PlatformSettingKey): number {
     return this.cache.get(key) ?? PLATFORM_SETTINGS[key].default;
+  }
+
+  /**
+   * The free-commission promo as it stands now. `perCustomer` null means no
+   * limit. Only orders placed since `startedAt` count against the limit.
+   */
+  freeCommission(): { enabled: boolean; perCustomer: number | null; startedAt: Date } {
+    const limit = this.getNumber('FREE_COMMISSION_RIDES');
+    return {
+      enabled: this.getNumber('FREE_COMMISSION_ENABLED') === 1,
+      perCustomer: limit > 0 ? limit : null,
+      startedAt: this.freeCommissionStartedAt,
+    };
   }
 
   /** True when dispatch should offer work to every online rider, regardless of where they are. */
@@ -118,11 +145,30 @@ export class PlatformSettingsService implements OnModuleInit {
         return badRequest(`${definition.label} must be 0 (off) or 1 (on)`);
       }
 
+      // Switching the promo from off to on starts a new round: every
+      // customer's free-ride count starts again from zero.
+      const startsPromoRound =
+        key === 'FREE_COMMISSION_ENABLED' && value === 1 && this.getNumber(key) !== 1;
+
       const row = await this.prisma.platformSetting.upsert({
         where: { key },
         create: { key, value: String(value), description: definition.description },
         update: { value: String(value) },
       });
+
+      if (startsPromoRound) {
+        const now = new Date();
+        await this.prisma.platformSetting.upsert({
+          where: { key: FREE_COMMISSION_STARTED_AT },
+          create: {
+            key: FREE_COMMISSION_STARTED_AT,
+            value: String(now.getTime()),
+            description: 'When the current free-commission promo round began (epoch ms). Set automatically.',
+          },
+          update: { value: String(now.getTime()) },
+        });
+        this.freeCommissionStartedAt = now;
+      }
 
       this.cache.set(key, value);
 

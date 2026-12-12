@@ -148,7 +148,7 @@ export class OrdersService {
         dropoffLat: dropoff.lat,
         dropoffLng: dropoff.lng,
         dropoffs: stops?.map(({ lat, lng }) => ({ lat, lng })),
-      });
+      }, userId);
       if (quoted.error) return quoted as ServiceResult<string>;
 
       const quote = quoted.body as FareQuote;
@@ -188,6 +188,8 @@ export class OrdersService {
           pricingSnapshot: quote.breakdown as unknown as Prisma.InputJsonValue,
           platformFee: quote.platformFee,
           driverEarnings: quote.driverEarnings,
+          commissionWaived: quote.commissionWaived,
+          originalFare: quote.originalFare,
           paymentMethod: dto.paymentMethod as PaymentMethod,
           ...(toMarketplace
             ? {
@@ -229,8 +231,18 @@ export class OrdersService {
       const rule = ruleResult.body as PricingRule;
       const quote = this.pricing.quoteFromRule(rule, request.distanceKm);
 
-      const fare = fareOverride ?? quote.fare;
-      const platformFee = Math.round((fare * rule.platformFeePercent) / 100);
+      // A driver's bid replaces the quoted fare; the free-ride promo then
+      // applies to the agreed price the same way it does to a quote.
+      const agreedFare = fareOverride ?? quote.fare;
+      const priced = this.pricing.applyFreeRide(
+        {
+          ...quote,
+          fare: agreedFare,
+          platformFee: Math.round((agreedFare * rule.platformFeePercent) / 100),
+        },
+        await this.pricing.freeRideAllowance(request.userId),
+      );
+      const { fare, platformFee, commissionWaived, originalFare } = priced;
 
       const order = await withOrderCode((code) => this.prisma.order.create({
         data: {
@@ -254,6 +266,8 @@ export class OrdersService {
           } as unknown as Prisma.InputJsonValue,
           platformFee,
           driverEarnings: fare - platformFee,
+          commissionWaived,
+          originalFare,
           paymentMethod: request.paymentMethod,
           status: OrderStatus.ACCEPTED,
           acceptedAt: new Date(),
@@ -635,7 +649,9 @@ export class OrdersService {
           balanceAfter,
           reference: `ORDER-${order.id}`,
           description: isCash
-            ? `Platform fee owed on cash trip ${order.id}`
+            ? order.commissionWaived
+              ? `No platform fee on cash trip ${order.id} (customer's free ride)`
+              : `Platform fee owed on cash trip ${order.id}`
             : `Ride earnings for trip ${order.id}`,
         },
       });

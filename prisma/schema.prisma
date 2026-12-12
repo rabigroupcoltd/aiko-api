@@ -401,6 +401,12 @@ model Order {
   paymentStatus      PaymentStatus @default(PENDING)
   platformFee        Float         @default(0)
   driverEarnings     Float         @default(0)
+  // Free-ride promo (a customer's first FREE_COMMISSION_RIDES orders): the
+  // platform waives its commission and the customer pays the rider's share
+  // only. `fare` is what the customer pays; `originalFare` is the full price
+  // shown crossed out. Null on orders that were not discounted.
+  commissionWaived   Boolean       @default(false)
+  originalFare       Float?
   cancellationReason String?
   acceptedAt         DateTime?
   reservedAt         DateTime?
@@ -438,6 +444,7 @@ model Order {
 
   @@index([status, createdAt])
   @@index([userId, createdAt])
+  @@index([userId, commissionWaived])
   @@index([driverId, createdAt])
   @@index([status, pickupLat, pickupLng])
 }

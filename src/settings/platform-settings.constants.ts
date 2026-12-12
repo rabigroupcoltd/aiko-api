@@ -26,6 +26,25 @@ export const PLATFORM_SETTINGS = {
     max: null,
     format: 'number',
   },
+  FREE_COMMISSION_ENABLED: {
+    label: 'Free-commission promo',
+    description:
+      "When on, customers' orders carry no platform commission: the customer pays only the rider's share (the full fare is shown crossed out) and the rider owes no commission. Each time you switch it on, a new promo round starts and every customer's count starts again from zero. Runs until you switch it off.",
+    // Database-only: managed from admin Settings, no env override.
+    default: 1,
+    min: 0,
+    max: 1,
+    format: 'toggle',
+  },
+  FREE_COMMISSION_RIDES: {
+    label: 'Free-commission rides per customer',
+    description:
+      'While the free-commission promo is on, how many discounted orders each customer gets in the current round. After that they pay full price until the next round. Cancelled orders and orders that found no rider give the slot back. 0 means no limit: every order is discounted until you switch the promo off.',
+    default: Number(process.env.FREE_COMMISSION_RIDES ?? 5),
+    min: 0,
+    max: null,
+    format: 'number',
+  },
   DRIVER_SHIFT_START_MINUTE: {
     label: 'Work hours start',
     description:

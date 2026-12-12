@@ -2,6 +2,7 @@ import { Body, Controller, Get, Param, Patch, Post, Put, Query, UseGuards } from
 import { AuthGuard } from '@nestjs/passport';
 import { VehicleType } from '@prisma/client';
 import { ApiBearerAuth, ApiOperation, ApiParam, ApiQuery, ApiTags } from '@nestjs/swagger';
+import { CurrentUser } from '../common/current-user.decorator';
 import { ResponsesService } from '../common/responses/responses.service';
 import { Roles } from '../common/roles.decorator';
 import { RolesGuard } from '../common/roles.guard';
@@ -73,9 +74,9 @@ export class PricingController {
   @ApiOkEnvelope(FARE_QUOTE_EXAMPLE)
   @ApiValidationError('TRICYCLE is not available for booking')
   @ApiUnauthorized()
-  async estimate(@Body() dto: FareEstimateDto) {
+  async estimate(@Body() dto: FareEstimateDto, @CurrentUser('sub') userId: string) {
     try {
-      const result = await this.pricingService.estimate(dto);
+      const result = await this.pricingService.estimate(dto, userId);
       return this.response.handle(result);
     } catch (e) {
       return this.response.exception(e);
@@ -93,9 +94,9 @@ export class PricingController {
   @ApiOkEnvelope(FARE_QUOTE_ALL_EXAMPLE)
   @ApiValidationError('pickupLat must be a latitude string or number')
   @ApiUnauthorized()
-  async estimateAll(@Body() dto: FareEstimateDto) {
+  async estimateAll(@Body() dto: FareEstimateDto, @CurrentUser('sub') userId: string) {
     try {
-      const result = await this.pricingService.estimateAll(dto);
+      const result = await this.pricingService.estimateAll(dto, userId);
       return this.response.handle(result);
     } catch (e) {
       return this.response.exception(e);
