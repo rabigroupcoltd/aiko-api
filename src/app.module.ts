@@ -5,6 +5,7 @@ import { AccountModule } from './account/account.module';
 import { AdminModule } from './admin/admin.module';
 import { AnalyticsModule } from './analytics/analytics.module';
 import { AuditModule } from './audit/audit.module';
+import { CallsModule } from './calls/calls.module';
 import { SupportModule } from './support/support.module';
 import { AuthModule } from './auth/auth.module';
 import { DispatchModule } from './dispatch/dispatch.module';
@@ -50,6 +51,7 @@ import { WalletModule } from './wallet/wallet.module';
     AddressesModule,
     DispatchModule,
     OrdersModule,
+    CallsModule,
     RideModule,
     WalletModule,
     AnalyticsModule,

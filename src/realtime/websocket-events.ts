@@ -193,6 +193,29 @@ export const TRIP_NOTIFICATIONS: NotificationDoc[] = [
     payload: '`{ driverId, message }`',
     action: 'Refresh the driver state and show `message`.',
   },
+  {
+    code: INFO_CODES.CALL_INCOMING,
+    summary:
+      'The other person on an order is calling you in-app. Raised by `POST /api/orders/{id}/calls`; a high-priority `CALL_INCOMING` push goes out too, for a phone whose app is closed.',
+    audience: '`user:<calleeUserId>`',
+    payload: '`{ call }` — `{ id, orderId, orderCode, status, caller, callee, createdAt }`',
+    action: 'Show the incoming-call screen; answer with `POST /api/calls/{id}/accept`.',
+  },
+  {
+    code: INFO_CODES.CALL_ACCEPTED,
+    summary: 'The callee answered.',
+    audience: '`user:<callerUserId>` and `user:<calleeUserId>`',
+    payload: '`{ call }`',
+    action: 'Caller: switch from "Ringing…" to the call. Callee: stop ringing on your other devices.',
+  },
+  {
+    code: INFO_CODES.CALL_ENDED,
+    summary:
+      'A call is over. `call.endReason` is MISSED, DECLINED, CANCELLED, COMPLETED or REPLACED.',
+    audience: '`user:<callerUserId>` and `user:<calleeUserId>`',
+    payload: '`{ call }`',
+    action: 'Leave the room and close the call screen.',
+  },
 ];
 
 export const ADMIN_NOTIFICATIONS: NotificationDoc[] = [

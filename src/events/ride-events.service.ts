@@ -30,7 +30,10 @@ export type RideEventName =
   | 'driver.shift-ended'
   | 'driver.kyc-submitted'
   | 'user.registered'
-  | 'admin.alert';
+  | 'admin.alert'
+  | 'call.ringing'
+  | 'call.accepted'
+  | 'call.ended';
 
 export interface RideEvent<T = any> {
   name: RideEventName;

@@ -186,6 +186,28 @@ export class RideGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
         .emit(SOCKET_EVENTS.INFO, info(INFO_CODES.MESSAGE, 'New message', { message: payload }));
     });
 
+    this.events.on<any>('call.ringing').subscribe(({ payload }) => {
+      const call = payload?.call;
+      if (!call) return;
+      this.toUser(call.callee.id, info(INFO_CODES.CALL_INCOMING, 'Incoming call', { call }));
+    });
+
+    this.events.on<any>('call.accepted').subscribe(({ payload }) => {
+      const call = payload?.call;
+      if (!call) return;
+      const envelope = info(INFO_CODES.CALL_ACCEPTED, 'Call answered', { call });
+      this.toUser(call.caller.id, envelope);
+      this.toUser(call.callee.id, envelope);
+    });
+
+    this.events.on<any>('call.ended').subscribe(({ payload }) => {
+      const call = payload?.call;
+      if (!call) return;
+      const envelope = info(INFO_CODES.CALL_ENDED, 'Call ended', { call });
+      this.toUser(call.caller.id, envelope);
+      this.toUser(call.callee.id, envelope);
+    });
+
     this.events.on<any>('driver.location').subscribe(({ payload }) => {
       this.server
         .to(driverWatchRoom(payload.driverId))
