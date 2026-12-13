@@ -3,7 +3,7 @@ import { DevicePlatform, UserRole } from '@prisma/client';
 import { MulticastMessage } from 'firebase-admin/messaging';
 import { FirebaseService } from '../firebase/firebase.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { MAX_TOKENS_PER_BATCH, PushType, RIDE_CHANNEL_ID } from './notifications.constants';
+import { MAX_TOKENS_PER_BATCH, PUSH_TYPES, PushType, RIDE_CHANNEL_ID } from './notifications.constants';
 
 export interface PushMessage {
   title?: string;
@@ -43,17 +43,32 @@ export class PushService {
       return EMPTY;
     }
 
-    // Browser registrations belong to the admin dashboard; app pushes stay on phones.
+    // WEB registrations belong to the admin dashboard and only get admin alerts.
     const devices = await this.prisma.deviceToken.findMany({
       where: { userId: { in: recipients }, platform: { not: DevicePlatform.WEB } },
-      select: { token: true },
+      select: { token: true, platform: true },
     });
 
+    const phones = devices.filter((device) => device.platform !== DevicePlatform.PWA);
+    const browsers = devices.filter((device) => device.platform === DevicePlatform.PWA);
+
     const totals = await this.sendToTokens(
-      devices.map((device) => device.token),
+      phones.map((device) => device.token),
       this.buildMessage(message),
       message.type,
     );
+
+    const webMessage = browsers.length > 0 ? buildWebMessage(message) : null;
+    if (webMessage) {
+      const web = await this.sendToTokens(
+        browsers.map((device) => device.token),
+        webMessage,
+        `${message.type} (web)`,
+      );
+      totals.sent += web.sent;
+      totals.failed += web.failed;
+      totals.pruned += web.pruned;
+    }
 
     this.logger.debug(
       `${message.type} -> ${recipients.length} user(s): ${totals.sent} sent, ` +
@@ -224,6 +239,55 @@ export class PushService {
       pruned: dead.length,
     };
   }
+}
+
+/**
+ * The customer web app's version of a push: data-only, so its service worker
+ * (public/sw.js) shows it — and stays quiet while the app is on screen, where
+ * the socket already updated it. Browsers punish pushes that show nothing, so
+ * a push with nothing to show (e.g. a rider's silent refresh) returns null
+ * and is not sent to browsers at all.
+ */
+function buildWebMessage(message: PushMessage): Omit<MulticastMessage, 'tokens'> | null {
+  const data = message.data ?? {};
+  let title = message.title ?? (typeof data.title === 'string' ? data.title : undefined);
+  let body = message.body ?? (typeof data.body === 'string' ? data.body : undefined);
+  let tag = message.collapseKey;
+  let requireInteraction = false;
+
+  if (message.type === PUSH_TYPES.CALL_INCOMING) {
+    title = `${data.callerName || 'Someone'} is calling`;
+    body = 'Aiko call — tap to answer';
+    tag = `call:${data.callId}`;
+    requireInteraction = true;
+  } else if (message.type === PUSH_TYPES.CALL_ENDED) {
+    // Only a call they never picked up is worth a notification; it replaces the ringing one.
+    if (data.missed !== true && data.missed !== 'true') return null;
+    title = 'Missed call';
+    body = `${data.callerName || 'Someone'} called you on Aiko`;
+    tag = `call:${data.callId}`;
+  }
+
+  if (!title) return null;
+
+  const ttlSeconds = message.ttlSeconds ?? 3600;
+
+  return {
+    data: stringifyData({
+      ...data,
+      type: message.type,
+      title,
+      body: body ?? '',
+      tag: tag ?? '',
+      requireInteraction,
+    }),
+    webpush: {
+      headers: {
+        Urgency: (message.priority ?? 'high') === 'high' ? 'high' : 'normal',
+        TTL: String(ttlSeconds),
+      },
+    },
+  };
 }
 
 function stringifyData(

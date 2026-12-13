@@ -106,7 +106,10 @@ enum StorageProvider {
 enum DevicePlatform {
   ANDROID
   IOS
+  // Admin dashboard browsers (admin alerts only).
   WEB
+  // Customer web app browsers — get the same pushes as the phone app.
+  PWA
 }
 
 enum VehiclePhotoType {

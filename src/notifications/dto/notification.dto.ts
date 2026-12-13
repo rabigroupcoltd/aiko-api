@@ -1,7 +1,8 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsEnum, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 
-export const DEVICE_PLATFORMS = ['ANDROID', 'IOS', 'WEB'] as const;
+/** WEB: admin dashboard browsers. PWA: the customer web app. */
+export const DEVICE_PLATFORMS = ['ANDROID', 'IOS', 'WEB', 'PWA'] as const;
 
 export class RegisterDeviceDto {
   @ApiProperty({
