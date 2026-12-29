@@ -1,5 +1,5 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
-import { Order, OrderStatus } from '@prisma/client';
+import { Order, OrderStatus, VehicleType } from '@prisma/client';
 import { haversineKm } from '../common/geo.util';
 import { DROPOFFS_INCLUDE } from '../orders/dropoffs.util';
 import { DriversService } from '../drivers/drivers.service';
@@ -13,7 +13,6 @@ import {
   DISPATCH_EXPAND_DELAY_MS,
   INITIAL_DRIVER_RADIUS_KM,
   MAX_DRIVER_RADIUS_KM,
-  MAX_RESERVED_ORDERS_PER_DRIVER,
   RADIUS_EXPANSION_FACTOR,
 } from './dispatch.constants';
 
@@ -24,6 +23,23 @@ function searchStart(order: Pick<Order, 'searchStartedAt' | 'createdAt'>): Date 
 export interface DispatchTarget {
   driverId: string;
   distanceKm: number | null;
+}
+
+/** A rider the customer has used before and can hand a new order to right now. */
+export interface PreviousRider {
+  driverId: string;
+  name: string | null;
+  vehicleType: VehicleType;
+  vehicleModel: string | null;
+  vehicleColor: string | null;
+  vehiclePlate: string | null;
+  rating: number;
+  distanceKm: number | null;
+  /** Orders this rider has completed for this customer. */
+  tripsTogether: number;
+  lastTripAt: string | null;
+  /** Orders they are carrying at the moment. */
+  held: number;
 }
 
 const ANNOUNCE_MEMORY_SECONDS = 3600;
@@ -222,7 +238,7 @@ export class DispatchService implements OnModuleInit {
     const held = await this.prisma.order.count({
       where: { driverId, status: { in: DRIVER_ACTIVE_STATUSES } },
     });
-    if (held >= MAX_RESERVED_ORDERS_PER_DRIVER) return;
+    if (held >= this.settings.maxOrdersPerRider()) return;
 
     const open = await this.prisma.order.findMany({
       where: {
@@ -262,6 +278,76 @@ export class DispatchService implements OnModuleInit {
     }
   }
 
+  /**
+   * Riders who have completed an order for this customer and could take another
+   * now, most recent first. Stricter than eligibleDrivers: the order goes to one
+   * rider only, so their app must be connected, not just their shift switched on.
+   */
+  async previousRiders(
+    userId: string,
+    vehicleType: VehicleType,
+    pickup: { lat: number; lng: number },
+  ): Promise<PreviousRider[]> {
+    const history = await this.prisma.order.groupBy({
+      by: ['driverId'],
+      where: {
+        userId,
+        driverId: { not: null },
+        status: { in: [OrderStatus.DELIVERED, OrderStatus.COMPLETED] },
+      },
+      _count: { _all: true },
+      _max: { createdAt: true },
+    });
+    if (history.length === 0) return [];
+
+    const online = await this.drivers.onlineDrivers({
+      vehicleType,
+      pickup,
+      driverIds: history.map((row) => row.driverId!),
+    });
+    if (online.length === 0) return [];
+
+    const [connected, loads] = await Promise.all([
+      Promise.all(online.map((rider) => this.redis.isOnline(rider.driverId).catch(() => false))),
+      this.prisma.order.groupBy({
+        by: ['driverId'],
+        where: {
+          driverId: { in: online.map((rider) => rider.driverId) },
+          status: { in: DRIVER_ACTIVE_STATUSES },
+        },
+        _count: { _all: true },
+      }),
+    ]);
+    const heldById = new Map(loads.map((row) => [row.driverId!, row._count._all]));
+    const historyById = new Map(history.map((row) => [row.driverId!, row]));
+    const ignoreDistance = this.settings.ignoresDispatchDistance();
+
+    return online
+      .filter((_, index) => connected[index])
+      .filter((rider) => (heldById.get(rider.driverId) ?? 0) < this.settings.maxOrdersPerRider())
+      .filter(
+        (rider) =>
+          ignoreDistance || (rider.distanceKm != null && rider.distanceKm <= MAX_DRIVER_RADIUS_KM),
+      )
+      .map((rider) => {
+        const past = historyById.get(rider.driverId)!;
+        return {
+          driverId: rider.driverId,
+          name: rider.name,
+          vehicleType: rider.vehicleType,
+          vehicleModel: rider.vehicleModel,
+          vehicleColor: rider.vehicleColor,
+          vehiclePlate: rider.vehiclePlate,
+          rating: rider.rating,
+          distanceKm: rider.distanceKm,
+          tripsTogether: past._count._all,
+          lastTripAt: past._max.createdAt?.toISOString() ?? null,
+          held: heldById.get(rider.driverId) ?? 0,
+        };
+      })
+      .sort((a, b) => (b.lastTripAt ?? '').localeCompare(a.lastTripAt ?? ''));
+  }
+
   private async eligibleDrivers(order: Order, radiusKm: number): Promise<DispatchTarget[]> {
     const nearby = this.settings.ignoresDispatchDistance()
       ? await this.drivers.onlineDrivers({
@@ -295,7 +381,7 @@ export class DispatchService implements OnModuleInit {
 
     return nearby
       .filter((driver) => driver.driverId !== owner?.id)
-      .filter((driver) => (heldById.get(driver.driverId) ?? 0) < MAX_RESERVED_ORDERS_PER_DRIVER)
+      .filter((driver) => (heldById.get(driver.driverId) ?? 0) < this.settings.maxOrdersPerRider())
       .map((driver) => ({ driverId: driver.driverId, distanceKm: driver.distanceKm }));
   }
 }

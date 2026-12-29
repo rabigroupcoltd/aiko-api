@@ -45,7 +45,8 @@ export class RouteOptimizerService {
     const cached = this.speeds.get(vehicleType);
     if (cached) return cached;
 
-    const rule = await this.pricing.getActiveRule(vehicleType);
+    // Not getActiveRule: riders finish trips they hold after their vehicle type is switched off.
+    const rule = await this.pricing.findOne(vehicleType);
     const speed =
       rule.error || !rule.body || typeof rule.body === 'string'
         ? DEFAULT_AVG_SPEED_KPH

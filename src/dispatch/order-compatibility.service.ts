@@ -3,11 +3,11 @@ import { Order, VehicleType } from '@prisma/client';
 import { round2 } from '../common/geo.util';
 import {
   MAX_EXISTING_ORDER_DELAY_MINUTES,
-  MAX_RESERVED_ORDERS_PER_DRIVER,
   MAX_ROUTE_DETOUR_KM,
   MAX_ROUTE_DETOUR_PERCENT,
   RouteMatch,
 } from './dispatch.constants';
+import { PlatformSettingsService } from '../settings/platform-settings.service';
 import { RouteOptimizerService } from './route-optimizer.service';
 import { Point, RoutableOrder, bestRouteLengthKm, legKm, stopsFor } from './route.util';
 
@@ -36,7 +36,10 @@ export interface CompatibilityResult {
 export class OrderCompatibilityService {
   private readonly logger = new Logger(OrderCompatibilityService.name);
 
-  constructor(private routes: RouteOptimizerService) {}
+  constructor(
+    private routes: RouteOptimizerService,
+    private settings: PlatformSettingsService,
+  ) {}
 
   async evaluate(input: CompatibilityInput): Promise<CompatibilityResult> {
     const { origin, currentOrders, candidate } = input;
@@ -46,10 +49,10 @@ export class OrderCompatibilityService {
       legKm(origin, { lat: candidate.pickupLat, lng: candidate.pickupLng }),
     );
 
-    if (currentOrders.length >= MAX_RESERVED_ORDERS_PER_DRIVER) {
+    if (currentOrders.length >= this.settings.maxOrdersPerRider()) {
       return this.refuse(
         pickupDistanceKm,
-        `You are already holding ${currentOrders.length} of ${MAX_RESERVED_ORDERS_PER_DRIVER} orders`,
+        `You are already holding ${currentOrders.length} of ${this.settings.maxOrdersPerRider()} orders`,
       );
     }
 

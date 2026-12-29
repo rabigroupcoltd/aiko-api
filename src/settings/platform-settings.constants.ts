@@ -26,6 +26,15 @@ export const PLATFORM_SETTINGS = {
     max: null,
     format: 'number',
   },
+  MAX_RESERVED_ORDERS_PER_DRIVER: {
+    label: 'Orders per rider',
+    description:
+      'The most orders one rider can hold at the same time. At the limit they stop being offered new orders until they deliver one. Lowering it does not take away orders riders already hold. Admins can still assign past the limit after confirming.',
+    default: Number(process.env.MAX_RESERVED_ORDERS_PER_DRIVER || 3),
+    min: 1,
+    max: 20,
+    format: 'number',
+  },
   FREE_COMMISSION_ENABLED: {
     label: 'Free-commission promo',
     description:
@@ -85,6 +94,9 @@ export const PLATFORM_SETTINGS = {
 } as const;
 
 export type PlatformSettingKey = keyof typeof PLATFORM_SETTINGS;
+
+/** Number settings that count things, so a fraction makes no sense. */
+export const WHOLE_NUMBER_SETTINGS: PlatformSettingKey[] = ['MAX_RESERVED_ORDERS_PER_DRIVER'];
 
 export const PLATFORM_SETTING_KEYS = Object.keys(PLATFORM_SETTINGS) as PlatformSettingKey[];
 

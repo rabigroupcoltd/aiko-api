@@ -24,7 +24,6 @@ import {
 import {
   DRIVER_ACTIVE_STATUSES,
   LEGACY_ACTIVE_STATUSES,
-  MAX_RESERVED_ORDERS_PER_DRIVER,
 } from '../dispatch/dispatch.constants';
 import { deriveDispatchStatus } from '../dispatch/driver-status.util';
 import { AuditService } from '../audit/audit.service';
@@ -181,16 +180,18 @@ export class DriversService {
       }
 
       const existing = await this.prisma.driver.findUnique({ where: { userId } });
-      if (existing) {
-        if (existing.kycStatus === KycStatus.REJECTED) {
-          return this.resubmit(existing, dto, files);
-        }
+      if (existing && existing.kycStatus !== KycStatus.REJECTED) {
         return conflict(
           existing.kycStatus === KycStatus.PENDING
             ? 'Your documents are already with us and waiting for review'
             : 'Driver profile already exists',
         );
       }
+
+      const vehicleOff = await this.vehicleTypeBlock(dto.vehicleType);
+      if (vehicleOff) return badRequest(vehicleOff);
+
+      if (existing) return this.resubmit(existing, dto, files);
 
       const plate = dto.vehiclePlate.toUpperCase();
       const plateTaken = await this.prisma.driver.findFirst({ where: { vehiclePlate: plate } });
@@ -357,6 +358,13 @@ export class DriversService {
       const allowed = await this.assertCanManage(id, user);
       if (allowed.error) return allowed;
 
+      const changesVehicle =
+        dto.vehicleType && dto.vehicleType !== (allowed.body as Driver).vehicleType;
+      if (changesVehicle && !user.roles?.includes('ADMIN')) {
+        const vehicleOff = await this.vehicleTypeBlock(dto.vehicleType!);
+        if (vehicleOff) return badRequest(vehicleOff);
+      }
+
       const driver = await this.prisma.driver.update({
         where: { id },
         data: {
@@ -443,6 +451,16 @@ export class DriversService {
     } catch (e) {
       return this.response.errorHandler(e);
     }
+  }
+
+  /** Riders cannot sign up with a vehicle type an admin has switched off on the Pricing page. */
+  private async vehicleTypeBlock(vehicleType: RegisterDriverDto['vehicleType']): Promise<string | null> {
+    const rule = await this.prisma.pricingRule.findUnique({
+      where: { vehicleType: vehicleType as VehicleType },
+      select: { isActive: true },
+    });
+    if (rule?.isActive) return null;
+    return `We are not accepting ${vehicleType.toLowerCase()} riders right now. Please go back and choose another vehicle type.`;
   }
 
   private async resubmit(
@@ -728,6 +746,7 @@ export class DriversService {
         kycStatus: driver.kycStatus,
         heldCount,
         legacyCount,
+        capacity: this.settings.maxOrdersPerRider(),
       });
 
       return ok({
@@ -748,8 +767,8 @@ export class DriversService {
         workHours: this.settings.workHours(),
 
         held: heldCount + legacyCount,
-        capacity: MAX_RESERVED_ORDERS_PER_DRIVER,
-        atCapacity: heldCount >= MAX_RESERVED_ORDERS_PER_DRIVER,
+        capacity: this.settings.maxOrdersPerRider(),
+        atCapacity: heldCount >= this.settings.maxOrdersPerRider(),
         activeOrders,
 
         lastLocation: position
@@ -813,12 +832,15 @@ export class DriversService {
     vehicleType?: VehicleType | string;
     pickup?: { lat: number; lng: number };
     limit?: number;
+    /** Only consider these riders. */
+    driverIds?: string[];
   }) {
     const drivers = await this.prisma.driver.findMany({
       where: {
         isAvailable: true,
         kycStatus: KycStatus.APPROVED,
         isBlocked: false,
+        ...(query.driverIds ? { id: { in: query.driverIds } } : {}),
         ...(query.vehicleType ? { vehicleType: query.vehicleType as VehicleType } : {}),
       },
       include: { user: { select: CONTACT_USER_SELECT } },

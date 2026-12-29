@@ -28,6 +28,7 @@ import {
   CancelOrderDto,
   CreateOrderDto,
   ListOrdersQueryDto,
+  PreviousRidersQueryDto,
   RateOrderDto,
   SendMessageDto,
   UpdateOrderStatusDto,
@@ -116,6 +117,22 @@ export class OrdersController {
     try {
       const result = await this.ordersService.tracking(userId);
       return this.response.handle(result);
+    } catch (e) {
+      return this.response.exception(e);
+    }
+  }
+
+  @Get('previous-riders')
+  @ApiOperation({
+    summary: 'Riders you have used before who can take an order now',
+    description:
+      'Riders who completed an order for the signed-in customer, drive this vehicle type, are online and have room for another order. Most recent first. Pass a `driverId` as `preferredDriverId` to `POST /orders` to give them the order.',
+  })
+  @ApiValidationError('pickupLat must be a latitude string or number')
+  @ApiUnauthorized()
+  async previousRiders(@CurrentUser('sub') userId: string, @Query() query: PreviousRidersQueryDto) {
+    try {
+      return this.response.handle(await this.ordersService.previousRiders(userId, query));
     } catch (e) {
       return this.response.exception(e);
     }

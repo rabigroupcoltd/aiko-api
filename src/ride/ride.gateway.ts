@@ -88,7 +88,7 @@ export class RideGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
     });
 
     this.events.on<any>('order.reserved').subscribe(({ payload }) => {
-      const { order, driverId, eta, assignedByAdmin } = payload;
+      const { order, driverId, eta, assignedByAdmin, assignedByCustomer } = payload;
       if (!order) return;
 
       this.toUser(
@@ -101,8 +101,18 @@ export class RideGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
         driverId,
         info(
           INFO_CODES.REQUEST_WON,
-          assignedByAdmin ? 'Aiko assigned you a delivery' : 'The request is yours',
-          { order, assignedByAdmin: Boolean(assignedByAdmin) },
+          assignedByCustomer
+            ? 'A customer chose you for a delivery'
+            : assignedByAdmin
+              ? 'Aiko assigned you a delivery'
+              : 'The request is yours',
+          {
+            order,
+            // Also true for a customer's pick: older rider apps only alert the
+            // rider to an order they did not ask for when this is set.
+            assignedByAdmin: Boolean(assignedByAdmin || assignedByCustomer),
+            assignedByCustomer: Boolean(assignedByCustomer),
+          },
         ),
       );
 

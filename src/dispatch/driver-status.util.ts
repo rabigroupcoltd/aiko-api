@@ -1,5 +1,4 @@
 import { KycStatus } from '@prisma/client';
-import { MAX_RESERVED_ORDERS_PER_DRIVER } from './dispatch.constants';
 
 export type DispatchStatus = 'OFFLINE' | 'AVAILABLE' | 'BUSY';
 
@@ -10,6 +9,8 @@ export interface DispatchStatusInput {
   kycStatus: KycStatus;
   heldCount: number;
   legacyCount: number;
+  /** The most orders a rider can hold, from admin Settings. */
+  capacity: number;
 }
 
 export function deriveDispatchStatus(input: DispatchStatusInput): DispatchStatus {
@@ -21,7 +22,7 @@ export function deriveDispatchStatus(input: DispatchStatusInput): DispatchStatus
     return input.heldCount + input.legacyCount > 0 ? 'BUSY' : 'OFFLINE';
   }
 
-  if (input.heldCount >= MAX_RESERVED_ORDERS_PER_DRIVER) return 'BUSY';
+  if (input.heldCount >= input.capacity) return 'BUSY';
 
   return input.legacyCount > 0 ? 'BUSY' : 'AVAILABLE';
 }

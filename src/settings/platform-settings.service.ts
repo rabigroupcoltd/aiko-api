@@ -5,6 +5,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import {
   PLATFORM_SETTINGS,
   PlatformSettingKey,
+  WHOLE_NUMBER_SETTINGS,
   isPlatformSettingKey,
 } from './platform-settings.constants';
 import { WorkHours, workHours } from './work-hours.util';
@@ -86,6 +87,11 @@ export class PlatformSettingsService implements OnModuleInit {
     return this.getNumber('DISPATCH_IGNORE_DISTANCE') === 1;
   }
 
+  /** The most orders one rider can hold at the same time. */
+  maxOrdersPerRider(): number {
+    return this.getNumber('MAX_RESERVED_ORDERS_PER_DRIVER');
+  }
+
   workHours(at: Date = new Date()): WorkHours {
     return workHours(
       this.getNumber('DRIVER_SHIFT_START_MINUTE'),
@@ -140,6 +146,9 @@ export class PlatformSettingsService implements OnModuleInit {
       }
       if (definition.format === 'time' && !Number.isInteger(value)) {
         return badRequest(`${definition.label} must be a whole number of minutes`);
+      }
+      if (WHOLE_NUMBER_SETTINGS.includes(key) && !Number.isInteger(value)) {
+        return badRequest(`${definition.label} must be a whole number`);
       }
       if (definition.format === 'toggle' && value !== 0 && value !== 1) {
         return badRequest(`${definition.label} must be 0 (off) or 1 (on)`);

@@ -29,15 +29,22 @@ import {
   INITIAL_DRIVER_RADIUS_KM,
   IN_HAND_STATUSES,
   LEGACY_ACTIVE_STATUSES,
-  MAX_RESERVED_ORDERS_PER_DRIVER,
 } from '../dispatch/dispatch.constants';
+import { MarketplaceService } from '../dispatch/marketplace.service';
 import { RouteOptimizerService } from '../dispatch/route-optimizer.service';
 import { DriversService } from '../drivers/drivers.service';
 import { RideEventsService } from '../events/ride-events.service';
 import { FareQuote, PricingService } from '../pricing/pricing.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../redis/redis.service';
-import { CreateOrderDto, ListOrdersQueryDto, RateOrderDto, SendMessageDto } from './dto/order.dto';
+import { PlatformSettingsService } from '../settings/platform-settings.service';
+import {
+  CreateOrderDto,
+  ListOrdersQueryDto,
+  PreviousRidersQueryDto,
+  RateOrderDto,
+  SendMessageDto,
+} from './dto/order.dto';
 import { DROPOFFS_INCLUDE, dropoffSummary } from './dropoffs.util';
 import { withOrderCode } from './order-code';
 
@@ -117,8 +124,10 @@ export class OrdersService {
     private redis: RedisService,
     private events: RideEventsService,
     private dispatch: DispatchService,
+    private marketplace: MarketplaceService,
     private routes: RouteOptimizerService,
     private response: ResponsesService,
+    private settings: PlatformSettingsService,
   ) {}
 
   async create(userId: string, dto: CreateOrderDto): Promise<ServiceResult> {
@@ -152,7 +161,20 @@ export class OrdersService {
       if (quoted.error) return quoted as ServiceResult<string>;
 
       const quote = quoted.body as FareQuote;
-      const toMarketplace = dto.dispatch === true;
+      const toMarketplace = dto.dispatch === true || Boolean(dto.preferredDriverId);
+
+      // Checked before the order exists, so the customer can pick someone else.
+      if (dto.preferredDriverId) {
+        const riders = await this.dispatch.previousRiders(userId, dto.vehicleType as VehicleType, {
+          lat: dto.pickupLat,
+          lng: dto.pickupLng,
+        });
+        if (!riders.some((rider) => rider.driverId === dto.preferredDriverId)) {
+          return conflict(
+            'That rider is no longer available. Choose another rider, or let us find one for you.',
+          );
+        }
+      }
 
       const order = await withOrderCode((code) => this.prisma.order.create({
         data: {
@@ -204,6 +226,13 @@ export class OrdersService {
 
       this.events.emit('order.created', order);
 
+      if (dto.preferredDriverId) {
+        const assigned = await this.assignPreferred(order.id, dto.preferredDriverId, userId);
+        if (assigned) return ok(assigned);
+      }
+
+      // Also reached when the chosen rider filled up in the last moment: the
+      // order is already placed, so it goes to every rider instead.
       if (toMarketplace) {
         this.dispatch.dispatch(order).catch((e) =>
           this.logger.error(`Dispatch for order ${order.id} failed: ${e?.message ?? e}`),
@@ -214,6 +243,51 @@ export class OrdersService {
     } catch (e) {
       return this.response.errorHandler(e);
     }
+  }
+
+  async previousRiders(userId: string, query: PreviousRidersQueryDto): Promise<ServiceResult> {
+    try {
+      const riders = await this.dispatch.previousRiders(userId, query.vehicleType as VehicleType, {
+        lat: query.pickupLat,
+        lng: query.pickupLng,
+      });
+      return ok({ riders });
+    } catch (e) {
+      return this.response.errorHandler(e);
+    }
+  }
+
+  /**
+   * Gives a new order to the rider the customer chose. `assignedById` is the
+   * customer, which is what tells their pick from an admin's and lets the rider
+   * hand it back. Null when the rider could not take it after all.
+   */
+  private async assignPreferred(orderId: string, driverId: string, userId: string) {
+    try {
+      const outcome = await this.marketplace.claim(orderId, driverId, { assignedById: userId });
+      if (outcome !== 'OK') return null;
+    } catch (e: any) {
+      this.logger.warn(`Could not give order ${orderId} to ${driverId}: ${e?.message ?? e}`);
+      return null;
+    }
+
+    const reserved = await this.prisma.order.findUniqueOrThrow({
+      where: { id: orderId },
+      include: ORDER_INCLUDE,
+    });
+    const [eta, held] = await Promise.all([
+      this.routes.customerEta(reserved).catch(() => null),
+      this.prisma.order.count({ where: { driverId, status: { in: DRIVER_ACTIVE_STATUSES } } }),
+    ]);
+
+    this.events.emit('order.reserved', {
+      order: reserved,
+      driverId,
+      eta,
+      heldByDriver: held,
+      assignedByCustomer: true,
+    });
+    return reserved;
   }
 
   async createFromRideRequest(
@@ -755,7 +829,7 @@ export class OrdersService {
     const held = await this.prisma.order.count({
       where: { driverId, status: { in: DRIVER_ACTIVE_STATUSES } },
     });
-    if (held >= MAX_RESERVED_ORDERS_PER_DRIVER) return;
+    if (held >= this.settings.maxOrdersPerRider()) return;
 
     const position = await this.redis.getDriverLocation(driverId, driver.vehicleType);
     if (!position) return;

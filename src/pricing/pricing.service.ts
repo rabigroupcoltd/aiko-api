@@ -122,6 +122,9 @@ export class PricingService implements OnModuleInit {
 
   async upsert(vehicleType: VehicleType, dto: UpsertPricingRuleDto): Promise<ServiceResult> {
     try {
+      const blocked = await this.lastActiveBlock(vehicleType, dto.isActive);
+      if (blocked) return badRequest(blocked);
+
       const rule = await this.prisma.pricingRule.upsert({
         where: { vehicleType },
         create: { vehicleType, ...dto },
@@ -138,11 +141,27 @@ export class PricingService implements OnModuleInit {
       const existing = await this.prisma.pricingRule.findUnique({ where: { vehicleType } });
       if (!existing) return notFound(`No pricing rule for ${vehicleType}`);
 
+      const blocked = await this.lastActiveBlock(vehicleType, dto.isActive);
+      if (blocked) return badRequest(blocked);
+
       const rule = await this.prisma.pricingRule.update({ where: { vehicleType }, data: dto });
       return ok(rule);
     } catch (e) {
       return this.response.errorHandler(e);
     }
+  }
+
+  /** Switching off the only bookable vehicle type would stop every booking, so it is refused. */
+  private async lastActiveBlock(vehicleType: VehicleType, isActive?: boolean): Promise<string | null> {
+    if (isActive !== false) return null;
+
+    const others = await this.prisma.pricingRule.count({
+      where: {
+        isActive: true,
+        vehicleType: { in: SUPPORTED_VEHICLE_TYPES.filter((type) => type !== vehicleType) },
+      },
+    });
+    return others > 0 ? null : 'At least one vehicle type must stay available for booking';
   }
 
   async getActiveRule(vehicleType: VehicleType): Promise<ServiceResult<PricingRule | string>> {

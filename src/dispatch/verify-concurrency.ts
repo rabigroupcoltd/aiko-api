@@ -45,14 +45,19 @@ const drivers = {
   },
 } as any;
 
+const settings = {
+  ignoresDispatchDistance: () => false,
+  maxOrdersPerRider: () => 3,
+} as any;
+
 const service = new MarketplaceService(
   prisma as any,
   drivers,
   routes,
-  new OrderCompatibilityService(routes),
+  new OrderCompatibilityService(routes, settings),
   new RideEventsService(),
   new ResponsesService(),
-  { ignoresDispatchDistance: () => false } as any,
+  settings,
 );
 
 async function seed() {

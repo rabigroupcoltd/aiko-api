@@ -70,9 +70,9 @@ export const GRID_NOTIFICATIONS: NotificationDoc[] = [
   {
     code: INFO_CODES.REQUEST_WON,
     summary:
-      'You claimed it first — or an admin assigned it to you (`assignedByAdmin: true`, message "Aiko assigned you a delivery"). For a claim this is redundant with the 200 from the reserve call, and deliberately so — that response can be lost to a dropped connection at the exact moment the order became yours.',
+      'You claimed it first — or an admin assigned it to you (`assignedByAdmin: true`, message "Aiko assigned you a delivery"), or a returning customer chose you (`assignedByCustomer: true`, with `assignedByAdmin` also true for older apps). For a claim this is redundant with the 200 from the reserve call, and deliberately so — that response can be lost to a dropped connection at the exact moment the order became yours.',
     audience: '`driver:<driverId>` — the winner only',
-    payload: '`{ order, assignedByAdmin }` — the full Order, now RESERVED and assigned to you',
+    payload: '`{ order, assignedByAdmin, assignedByCustomer }` — the full Order, now RESERVED and assigned to you',
     action:
       'Remove the card and open the trip. When `assignedByAdmin` is true, tell the rider it was assigned to them and offer to hand it back (POST /marketplace/orders/:id/release).',
     example: {

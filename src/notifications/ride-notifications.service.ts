@@ -106,16 +106,17 @@ export class RideNotificationsService implements OnModuleInit {
     eta?: { pickupMinutes: number | null } | null;
     heldByDriver?: number;
     assignedByAdmin?: boolean;
+    assignedByCustomer?: boolean;
     reassigned?: boolean;
   }) {
     const order = payload?.order;
     if (!order?.driverId) return;
 
-    if (payload.assignedByAdmin) {
+    if (payload.assignedByAdmin || payload.assignedByCustomer) {
       // The rider did not ask for this one, so it has to be loud enough to notice.
       await this.push.sendToDrivers([order.driverId], {
         type: PUSH_TYPES.ORDER_ASSIGNED,
-        title: `Aiko assigned you a delivery · ${money(order.driverEarnings, order.currency)}`,
+        title: `${payload.assignedByCustomer ? 'A customer chose you' : 'Aiko assigned you a delivery'} · ${money(order.driverEarnings, order.currency)}`,
         body: `${order.pickupLocation} → ${order.dropoffLocation}`,
         collapseKey: `order:${order.id}:driver`,
         ttlSeconds: TRIP_TTL_SECONDS,

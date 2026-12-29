@@ -21,7 +21,6 @@ import {
   INITIAL_DRIVER_RADIUS_KM,
   LEGACY_ACTIVE_STATUSES,
   MARKETPLACE_PAGE_SIZE,
-  MAX_RESERVED_ORDERS_PER_DRIVER,
   SKIP_COOLDOWN_MINUTES,
 } from './dispatch.constants';
 import { DispatchStatus, deriveDispatchStatus } from './driver-status.util';
@@ -88,11 +87,11 @@ export class MarketplaceService {
 
       const currentOrders = await this.routes.activeOrders(driver.id);
 
-      if (currentOrders.length >= MAX_RESERVED_ORDERS_PER_DRIVER) {
+      if (currentOrders.length >= this.settings.maxOrdersPerRider()) {
         return ok({
           orders: [],
           held: currentOrders.length,
-          capacity: MAX_RESERVED_ORDERS_PER_DRIVER,
+          capacity: this.settings.maxOrdersPerRider(),
           atCapacity: true,
         });
       }
@@ -145,7 +144,7 @@ export class MarketplaceService {
       return ok({
         orders: scored.slice(0, limit),
         held: currentOrders.length,
-        capacity: MAX_RESERVED_ORDERS_PER_DRIVER,
+        capacity: this.settings.maxOrdersPerRider(),
         atCapacity: false,
       });
     } catch (e) {
@@ -182,7 +181,7 @@ export class MarketplaceService {
       if (this.settings.ignoresDispatchDistance()) {
         // No position needed and no detour limits — only the order cap applies,
         // and claim() below enforces it again atomically.
-        if (currentOrders.length >= MAX_RESERVED_ORDERS_PER_DRIVER) {
+        if (currentOrders.length >= this.settings.maxOrdersPerRider()) {
           return badRequest('MAX_ORDER_CAPACITY_REACHED');
         }
       } else {
@@ -198,7 +197,7 @@ export class MarketplaceService {
         });
 
         if (!compatibility.compatible && !ALLOW_INCOMPATIBLE_RESERVATION) {
-          if (currentOrders.length >= MAX_RESERVED_ORDERS_PER_DRIVER) {
+          if (currentOrders.length >= this.settings.maxOrdersPerRider()) {
             return badRequest('MAX_ORDER_CAPACITY_REACHED');
           }
           return badRequest(compatibility.reason);
@@ -232,7 +231,7 @@ export class MarketplaceService {
         order: reserved,
         compatibility,
         held: currentOrders.length + 1,
-        capacity: MAX_RESERVED_ORDERS_PER_DRIVER,
+        capacity: this.settings.maxOrdersPerRider(),
       });
     } catch (e) {
       return this.response.errorHandler(e);
@@ -240,8 +239,8 @@ export class MarketplaceService {
   }
 
   /**
-   * The one place an order changes hands, for riders reserving and admins
-   * assigning alike. Locks the driver row so two claims cannot both slip under
+   * The one place an order changes hands, for riders reserving, and admins or
+   * customers assigning alike. Locks the driver row so two claims cannot both slip under
    * the capacity limit, and only takes an order still open with no driver.
    */
   async claim(
@@ -255,7 +254,7 @@ export class MarketplaceService {
       const held = await tx.order.count({
         where: { driverId, status: { in: DRIVER_ACTIVE_STATUSES } },
       });
-      if (held >= MAX_RESERVED_ORDERS_PER_DRIVER && !options.ignoreCapacity) return 'CAPACITY';
+      if (held >= this.settings.maxOrdersPerRider() && !options.ignoreCapacity) return 'CAPACITY';
 
       const now = new Date();
 
@@ -341,7 +340,7 @@ export class MarketplaceService {
         })),
         route: plan,
         held: orders.length,
-        capacity: MAX_RESERVED_ORDERS_PER_DRIVER,
+        capacity: this.settings.maxOrdersPerRider(),
         status: await this.dispatchStatus(driver, orders.length),
       });
     } catch (e) {
@@ -361,7 +360,7 @@ export class MarketplaceService {
       }));
 
     const legacy =
-      held >= MAX_RESERVED_ORDERS_PER_DRIVER
+      held >= this.settings.maxOrdersPerRider()
         ? 0
         : await this.prisma.order.count({
             where: { driverId: driver.id, status: { in: LEGACY_ACTIVE_STATUSES } },
@@ -374,6 +373,7 @@ export class MarketplaceService {
       kycStatus: driver.kycStatus,
       heldCount: held,
       legacyCount: legacy,
+      capacity: this.settings.maxOrdersPerRider(),
     });
   }
 

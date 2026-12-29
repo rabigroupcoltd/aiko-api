@@ -155,12 +155,38 @@ export class CreateOrderDto {
 
   @ApiPropertyOptional({
     format: 'uuid',
+    example: 'd41c8b02-5e77-4a19-9c3b-6a2f8e0d4b55',
+    description:
+      'Give the order straight to a rider from `GET /orders/previous-riders` instead of announcing it. Implies `dispatch`. 409 if they can no longer take it. The rider can hand it back within the assignment window, and it then goes to every rider as usual.',
+  })
+  @IsOptional()
+  @IsUUID()
+  preferredDriverId?: string;
+
+  @ApiPropertyOptional({
+    format: 'uuid',
     example: 'b5d9f0a3-7c21-4e88-9a16-2f3b6c8d1e04',
     description: 'Set when the order comes out of an accepted bid, so the quote is reused.',
   })
   @IsOptional()
   @IsUUID()
   rideRequestId?: string;
+}
+
+export class PreviousRidersQueryDto {
+  @ApiProperty({ enum: VEHICLE_TYPES, example: 'TRICYCLE' })
+  @IsEnum(VEHICLE_TYPES)
+  vehicleType: (typeof VEHICLE_TYPES)[number];
+
+  @ApiProperty({ example: 9.6139 })
+  @Type(() => Number)
+  @IsLatitude()
+  pickupLat: number;
+
+  @ApiProperty({ example: 6.5569 })
+  @Type(() => Number)
+  @IsLongitude()
+  pickupLng: number;
 }
 
 export class UpdateOrderStatusDto {

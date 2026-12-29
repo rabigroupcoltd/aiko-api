@@ -1,9 +1,5 @@
 import { OrderStatus } from '@prisma/client';
 
-export const MAX_RESERVED_ORDERS_PER_DRIVER = Number(
-  process.env.MAX_RESERVED_ORDERS_PER_DRIVER || 3,
-);
-
 export const INITIAL_DRIVER_RADIUS_KM = Number(process.env.INITIAL_DRIVER_RADIUS_KM || 5);
 
 export const MAX_DRIVER_RADIUS_KM = Number(process.env.MAX_DRIVER_RADIUS_KM || 10);
@@ -64,8 +60,8 @@ export const LEGACY_ACTIVE_STATUSES: OrderStatus[] = [
 
 export type RouteMatch = 'GREAT' | 'GOOD' | 'FAIR' | 'POOR';
 
+/** The fixed limits. The per-rider order limit is an admin setting, added when served. */
 export const MARKETPLACE_CONFIG = {
-  maxReservedOrdersPerDriver: MAX_RESERVED_ORDERS_PER_DRIVER,
   initialDriverRadiusKm: INITIAL_DRIVER_RADIUS_KM,
   maxDriverRadiusKm: MAX_DRIVER_RADIUS_KM,
   maxRouteDetourKm: MAX_ROUTE_DETOUR_KM,

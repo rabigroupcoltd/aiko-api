@@ -16,6 +16,7 @@ import {
   MARKETPLACE_GRID_EXAMPLE,
   MARKETPLACE_RESERVED_EXAMPLE,
 } from '../common/swagger/examples';
+import { PlatformSettingsService } from '../settings/platform-settings.service';
 import { MARKETPLACE_CONFIG } from './dispatch.constants';
 import { MarketplaceQueryDto } from './dto/marketplace.dto';
 import { AdminDispatchService } from './admin-dispatch.service';
@@ -37,6 +38,7 @@ export class MarketplaceController {
     private marketplace: MarketplaceService,
     private adminDispatch: AdminDispatchService,
     private response: ResponsesService,
+    private settings: PlatformSettingsService,
   ) {}
 
   @Get('config')
@@ -45,10 +47,13 @@ export class MarketplaceController {
     description:
       'Capacity, radius and detour limits as the server enforces them. The client renders "2 / 3 orders" from this rather than carrying its own copy of a number it does not own.',
   })
-  @ApiOkEnvelope(MARKETPLACE_CONFIG)
+  @ApiOkEnvelope({ maxReservedOrdersPerDriver: 3, ...MARKETPLACE_CONFIG })
   @ApiUnauthorized()
   config() {
-    return this.response.success(MARKETPLACE_CONFIG);
+    return this.response.success({
+      maxReservedOrdersPerDriver: this.settings.maxOrdersPerRider(),
+      ...MARKETPLACE_CONFIG,
+    });
   }
 
   @Get('orders')

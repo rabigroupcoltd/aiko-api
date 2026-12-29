@@ -22,7 +22,6 @@ import {
   ASSIGNMENT_DECLINE_MINUTES,
   DRIVER_ACTIVE_STATUSES,
   DRIVER_LOCATION_STALE_SECONDS,
-  MAX_RESERVED_ORDERS_PER_DRIVER,
   NO_DRIVER_REVIVE_MINUTES,
 } from './dispatch.constants';
 import { DispatchService } from './dispatch.service';
@@ -342,7 +341,7 @@ export class AdminDispatchService {
         const held = await tx.order.count({
           where: { driverId, status: { in: DRIVER_ACTIVE_STATUSES } },
         });
-        if (held >= MAX_RESERVED_ORDERS_PER_DRIVER && !confirmWarnings) return 'CAPACITY' as const;
+        if (held >= this.settings.maxOrdersPerRider() && !confirmWarnings) return 'CAPACITY' as const;
 
         const moved = await tx.order.updateMany({
           where: { id: orderId, driverId: fromDriverId, status: { in: REASSIGNABLE_STATUSES } },
@@ -418,7 +417,7 @@ export class AdminDispatchService {
     }
   }
 
-  /** A rider hands back an order an admin gave them, and it goes back on the market. */
+  /** A rider hands back an order an admin or the customer gave them, and it goes back on the market. */
   async release(orderId: string, userId: string): Promise<ServiceResult> {
     try {
       const found = await this.drivers.requireDriverForUser(userId);
@@ -436,7 +435,7 @@ export class AdminDispatchService {
         Date.now() - order.assignedAt.getTime() > windowMs
       ) {
         return badRequest(
-          `You can only hand back an order Aiko assigned to you, within ${ASSIGNMENT_DECLINE_MINUTES} minutes and before heading to pickup. Contact support for help.`,
+          `You can only hand back an order that was assigned to you, within ${ASSIGNMENT_DECLINE_MINUTES} minutes and before heading to pickup. Contact support for help.`,
         );
       }
 
@@ -531,7 +530,7 @@ export class AdminDispatchService {
     if (!this.settings.workHours().open) warnings.push('Outside work hours');
     const debt = this.drivers.debtStatus(driver);
     if (debt.locked) warnings.push(`Owes ₦${debt.current.toLocaleString()} (over limit)`);
-    if (held >= MAX_RESERVED_ORDERS_PER_DRIVER) warnings.push(`Already carrying ${held} orders`);
+    if (held >= this.settings.maxOrdersPerRider()) warnings.push(`Already carrying ${held} orders`);
     if (order.declinedByDriverId === driver.id) warnings.push('Handed this order back earlier');
 
     return {
@@ -549,7 +548,7 @@ export class AdminDispatchService {
       distanceKm,
       locationAt: position?.at ?? null,
       held,
-      capacity: MAX_RESERVED_ORDERS_PER_DRIVER,
+      capacity: this.settings.maxOrdersPerRider(),
       warnings,
       blockedReason: driver.isBlocked
         ? 'This rider is blocked'
